@@ -192,6 +192,8 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     var rendererVisible = true
     /// Sweeps the hidden layer's retained frame on a slow cadence; exits itself on reveal or teardown.
     var hiddenJanitorTask: Task<Void, Never>?
+    /// The trailing redraw once a run of frame changes stops; see `scheduleSettleRedraw`.
+    var settleRedrawTask: Task<Void, Never>?
     /// After `destroySurface()` the view is retired: never recreate a surface (a stray viewDidMoveToWindow).
     private(set) var isDestroyed = false
 
@@ -857,6 +859,8 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
         cancelPendingRendererVisibility()
         hiddenJanitorTask?.cancel()
         hiddenJanitorTask = nil
+        settleRedrawTask?.cancel()
+        settleRedrawTask = nil
         isDestroyed = true
         focusObservers.forEach { NotificationCenter.default.removeObserver($0) }
         focusObservers = []

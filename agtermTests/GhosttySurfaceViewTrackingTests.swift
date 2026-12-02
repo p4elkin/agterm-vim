@@ -435,6 +435,29 @@ final class GhosttySurfaceViewTrackingTests: XCTestCase {
         XCTAssertNil(surface.hiddenJanitorTask)
     }
 
+    func testARunOfFrameChangesLeavesOneSettleRedrawThatRetiresAfterTheDelay() async throws {
+        surface.scheduleSettleRedraw(after: 20_000_000)
+        let first = try XCTUnwrap(surface.settleRedrawTask)
+        surface.scheduleSettleRedraw(after: 20_000_000)
+        XCTAssertTrue(first.isCancelled)
+        XCTAssertNotNil(surface.settleRedrawTask)
+        try await waitUntil("the settle redraw retires") { self.surface.settleRedrawTask == nil }
+    }
+
+    func testAHiddenRendererSchedulesNoSettleRedraw() {
+        surface.rendererVisible = false
+        surface.scheduleSettleRedraw()
+        XCTAssertNil(surface.settleRedrawTask)
+    }
+
+    func testDestroySurfaceCancelsTheSettleRedraw() throws {
+        surface.scheduleSettleRedraw()
+        let pending = try XCTUnwrap(surface.settleRedrawTask)
+        surface.destroySurface()
+        XCTAssertNil(surface.settleRedrawTask)
+        XCTAssertTrue(pending.isCancelled)
+    }
+
     func testDeferredHideLandsAfterTheFirstPresent() async throws {
         surface.wantsLayer = true
         surface.deckOnScreen = false

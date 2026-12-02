@@ -33,6 +33,33 @@ extension GhosttySurfaceView {
         super.setFrameSize(newSize)
         if pendingSurfaceCreation { createSurface() }
         updateMetalLayerSize()
+        scheduleSettleRedraw()
+    }
+
+    /// How long the frame must hold still before the settle redraw: past libghostty's resize coalescing
+    /// (25 ms) and a SwiftUI relayout that lands a runloop turn later.
+    static let settleRedrawDelay: UInt64 = 150_000_000
+
+    /// Draw once more after the frame stops changing. libghostty's layer pins its contents top-left and drops
+    /// an async frame whose size no longer matches the layer's bounds when it reaches the main thread, so a
+    /// frame drawn mid-resize can stay the last one shown: the old, smaller picture in the corner of the grown
+    /// pane, cut at its old edges, until the program writes again. Seen 2026-12-01 on a chat-reader pane
+    /// overlay after repeated `ctrl+space>h/l` divider moves; only a scroll in the pane healed it. The
+    /// synchronous draw presents without that size check, and the refresh redraws with the resized grid.
+    /// A run of frame changes re-arms one task. Hidden renderers are skipped: a draw rebuilds a released
+    /// swap chain.
+    func scheduleSettleRedraw(after delay: UInt64 = GhosttySurfaceView.settleRedrawDelay) {
+        settleRedrawTask?.cancel()
+        settleRedrawTask = nil
+        guard rendererVisible, !isDestroyed else { return }
+        settleRedrawTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.settleRedrawTask = nil
+            guard self.rendererVisible, self.window != nil, let surface = self.surface else { return }
+            ghostty_surface_refresh(surface)
+            ghostty_surface_draw(surface)
+        }
     }
 
     override func viewDidChangeBackingProperties() {
