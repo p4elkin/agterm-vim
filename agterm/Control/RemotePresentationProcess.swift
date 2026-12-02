@@ -45,7 +45,7 @@ private final class ProcessLink: RemotePresentationLink {
         _ = fcntl(writeEnd, F_SETFL, fcntl(writeEnd, F_GETFL) | O_NONBLOCK)
         _ = fcntl(writeEnd, F_SETNOSIGPIPE, 1)
 
-        process.terminationHandler = { @Sendable [weak self] finished in
+        process.terminationHandler = { [weak self] finished in
             let reason = "exit \(finished.terminationStatus)"
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.exited(reason) } }
         }
@@ -59,18 +59,18 @@ private final class ProcessLink: RemotePresentationLink {
         // the reader stops reading past this many undelivered lines, so a busy main actor backs the child
         // up into its own pipe and never into this app's memory
         let inbound = DispatchSemaphore(value: 64)
-        PresentationReader.readLines(from: output.fileHandleForReading, wake: wake, deliver: { @Sendable line in
+        Self.readLines(from: output.fileHandleForReading, wake: wake, deliver: { line in
             inbound.wait()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { onLine(line) }
                 inbound.signal()
             }
-        }, ended: { @Sendable [weak self] in
+        }, ended: { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.outputDidEnd() } }
         })
-        PresentationReader.readLines(from: errors.fileHandleForReading, wake: wake, deliver: { @Sendable line in
+        Self.readLines(from: errors.fileHandleForReading, wake: wake, deliver: { line in
             processLogger.notice("presentation bridge: \(String(decoding: line, as: UTF8.self), privacy: .public)")
-        }, ended: { @Sendable in })
+        }, ended: {})
     }
 
     func send(_ line: Data) {
@@ -120,9 +120,7 @@ private final class ProcessLink: RemotePresentationLink {
         endReaders()
         onClose(reason)
     }
-}
 
-private enum PresentationReader {
     /// Reads `handle` on a thread of its own, one line at a time, until its end or a byte on `wake`, then
     /// closes it and calls `ended`. A line over the frame limit ends the read undelivered, which the child
     /// sees as a closed pipe.
