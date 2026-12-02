@@ -51,7 +51,7 @@ paths:
   `keymap.list` carries it as `openers`, omitted when none.
 - `LinkPolicy.openerFile(for:source:intent:)` is the local gate for an `open` rule: a `.detected` source (ghostty's
   UNKNOWN kind during a real mouse release), `.normal` intent (the browser and reveal intents keep their routes,
-  whatever chord produced them), an image, markdown, text or document route, and a regular file by
+  whatever chord produced them), an image, markdown, text, document or pdf route, and a regular file by
   `BoundedFile.check`. An OSC 8 target the program chose and a non-regular file keep the built-in route.
   `CustomCommandRunner.runOpener` names the clicked pane by exact slot membership, since a closed split's
   retained view keeps its session pointer. A remote pane's click takes the snapshot path in [[control-api]].
@@ -447,8 +447,9 @@ paths:
   `scroll_to_selection` and ⇧⌘J `write_screen_file:paste`.
 - New shipped defaults must not break a valid existing keymap. `parseKeymap` vacates the new horizontal
   split default when an old file explicitly uses `cmd+shift+d`, and vacates Dashboard's new default when
-  an old file explicitly uses `cmd+shift+g`, `attach_remote`'s when one uses `cmd+shift+r`, and
-  `toggle_overlay`'s when one uses `cmd+shift+j`.
+  an old file explicitly uses `cmd+shift+g`, `attach_remote`'s when one uses `cmd+shift+r`,
+  `toggle_overlay`'s when one uses `cmd+shift+j`,
+  and `attach_remote_attention`'s when one uses `cmd+opt+shift+r`.
   An explicit map for the new action opts into its new chord.
 - **`{AGT_X}` interpolation is intentionally raw and unquoted.** Selection, OSC title, OSC 7 pwd, and the
   session/workspace/window names and `--cwd` a caller supplies over control or the GUI can all inject

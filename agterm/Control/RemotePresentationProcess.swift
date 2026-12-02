@@ -126,12 +126,10 @@ private enum PresentationReader {
     /// Reads `handle` on a thread of its own, one line at a time, until its end or a byte on `wake`, then
     /// closes it and calls `ended`. A line over the frame limit ends the read undelivered, which the child
     /// sees as a closed pipe.
-    static func readLines(from handle: FileHandle, wake: Pipe,
-                          deliver: @escaping @Sendable (Data) -> Void,
-                          ended: @escaping @Sendable () -> Void) {
-        // A closure literal handed straight to `Thread(block:)` compiles here as `@MainActor` and checks the
-        // executor on entry, which aborts this thread at its first line; a typed `@Sendable` value does not.
-        let body: @Sendable () -> Void = {
+    private nonisolated static func readLines(from handle: FileHandle, wake: Pipe,
+                                              deliver: @escaping @Sendable (Data) -> Void,
+                                              ended: @escaping @Sendable () -> Void) {
+        let readPipe: @Sendable () -> Void = {
             let fd = handle.fileDescriptor
             var polled = [pollfd(fd: fd, events: Int16(POLLIN), revents: 0),
                           pollfd(fd: wake.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)]
@@ -155,7 +153,7 @@ private enum PresentationReader {
             try? handle.close()
             ended()
         }
-        let thread = Thread(block: body)
+        let thread = Thread(block: readPipe)
         thread.name = "com.umputun.agterm.presentation.read"
         thread.start()
     }

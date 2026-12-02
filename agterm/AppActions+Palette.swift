@@ -127,6 +127,7 @@ extension AppActions {
         case .resetFontSize: resetFontSize()
         case .selectTheme: openThemePalette()
         case .attachRemote: attachRemote()
+        case .attachRemoteAttention: attachRemote(scope: .attention)
         case .newRemoteSession: newRemoteSession()
         case .openRemoteWindow: openRemoteWindow()
         case .detachedSessions: openDetachedSessions()

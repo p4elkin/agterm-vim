@@ -18,7 +18,7 @@ extension AppStore {
             pane = role
         }
         let overlay = Self.seeded(HtmlOverlay(source: source, navigation: page.navigation, javascript: page.javascript,
-                                              chromeless: page.chromeless, persistent: page.persistent, browse: page.browse,
+                                              acceptFiles: page.acceptFiles == true, chromeless: page.chromeless, persistent: page.persistent, browse: page.browse,
                                               replicaOf: origin, textLog: page.textLog, markdownLinks: page.markdownLinks),
                                   page.textSeed)
         if let failure = openHtmlOverlay(id, pane: pane, overlay: overlay, sizePercent: page.sizePercent, points: page.points,
@@ -49,6 +49,7 @@ extension AppStore {
         case .markdown(let path): return .replica(path: path, content: .markdown)
         case .text(let path, let line): return .replica(path: path, content: .text(line: line))
         case .document(let path): return .replica(path: path, content: .document)
+        case .pdf(let path): return .replica(path: path, content: .pdf)
         // the presenter's own forward decides the URL, so a forwarded source is rewritten before it gets here
         case .forwarded: return nil
         }
@@ -137,7 +138,8 @@ extension AppStore {
     private static func replicaOverlay(_ page: PresentationPage) -> HtmlOverlay? {
         guard let origin = UUID(uuidString: page.page), let source = replicaSource(page.source) else { return nil }
         return HtmlOverlay(source: source, navigation: page.navigation, javascript: page.javascript,
-                           chromeless: page.chromeless, persistent: page.persistent, browse: page.browse, replicaOf: origin)
+                           acceptFiles: page.acceptFiles == true, chromeless: page.chromeless, persistent: page.persistent,
+                           browse: page.browse, replicaOf: origin)
     }
 
     private func showReplicaPage(_ overlay: HtmlOverlay, backgroundColor: String?,

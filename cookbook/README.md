@@ -30,6 +30,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [antigravity-session-resume](antigravity-session-resume/) | each tab reopens its own Antigravity CLI conversation after a restart | 0.16.0, zsh, Antigravity CLI | [@stn1slv](https://github.com/stn1slv) |
 | [claude-session-resume](claude-session-resume/) | each tab reopens its own Claude Code conversation after a restart | 0.3.1, zsh or fish, Claude Code | [@ssgreg](https://github.com/ssgreg) |
 | [codex-session-resume](codex-session-resume/) | each tab reopens its own codex conversation after a restart | 0.3.1, zsh, Codex CLI | [@brusnigin](https://github.com/brusnigin) |
+| [copilot-session-resume](copilot-session-resume/) | each pane reopens its own Copilot CLI conversation after a restart | 0.26.0, zsh, Copilot CLI | [@stn1slv](https://github.com/stn1slv) |
 | [kimi-session-resume](kimi-session-resume/) | each tab reopens its own Kimi Code conversation after a restart | 0.16.0, Kimi Code, python3 | [@x9x9x9x9x9x91](https://github.com/x9x9x9x9x9x91) |
 | [opencode-session-resume](opencode-session-resume/) | each tab reopens its own opencode conversation after a restart | 0.3.1, zsh, opencode | [@cherkale](https://github.com/cherkale) |
 
@@ -39,7 +40,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 |---|---|---|---|
 | [agent-reset](agent-reset/) | one chord clears the pane's Claude Code or codex run, and nothing when neither is running | 0.26.0, python3, Claude Code or Codex | [@umputun](https://github.com/umputun) |
 | [annotate-claude-replies](annotate-claude-replies/) | mark up Claude's answers in revdiff and send the notes back | 0.13.0, revdiff, python3, Claude Code | [@p4elkin](https://github.com/p4elkin) |
-| [annotate-document](annotate-document/) | review a plan, a document or a draft as a rendered page, and hand the notes back to Claude Code | 0.38.1, python3, Claude Code | [@umputun](https://github.com/umputun) |
+| [annotate-document](annotate-document/) | review a plan, a document, an HTML page or a draft as a rendered page, answer Claude Code's questions on it, and hand the notes back | 0.38.1, python3, Claude Code | [@umputun](https://github.com/umputun) |
 | [annotate-in-plannotator-tui](annotate-in-plannotator-tui/) | mark up what a pane printed, or Claude's newest reply, in plannotator-tui and send the notes back | 0.26.2, plannotator-tui, python3, Claude Code for replies | [@pySilver](https://github.com/pySilver) |
 | [annotate-pane-output](annotate-pane-output/) | mark up what the pane just printed in revdiff and send the notes back to whatever is running there | 0.45.0, revdiff, python3 | [@umputun](https://github.com/umputun) |
 | [antigravity-agent-status](antigravity-agent-status/) | Antigravity CLI sessions report active, blocked, and completed onto their sidebar row | 0.7.1, Antigravity CLI | [@stn1slv](https://github.com/stn1slv) |
@@ -51,7 +52,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [claude-recap](claude-recap/) | one key lists what the Claude Code run in a session was working on | 0.10.0, zsh, jq, Claude Code | [@umputun](https://github.com/umputun) |
 | [close-tab-when-done](close-tab-when-done/) | arm a tab with a chord and it closes itself when the agent stops replying | 0.22.0, jq, Claude Code | [@andr81](https://github.com/andr81) |
 | [container-agent-status](container-agent-status/) | a containerized agent reports status onto its sidebar row via a TCP notification to the host | 0.7.1, nc, timeout, Claude Code | [@nquo](https://github.com/nquo) |
-| [copilot-agent-status](copilot-agent-status/) | Copilot CLI sessions report active, blocked, and completed onto their sidebar row | 0.7.1, Copilot CLI | [@rychkov](https://github.com/rychkov) |
+| [copilot-agent-status](copilot-agent-status/) | Copilot CLI sessions report active, blocked, and completed onto their sidebar row. **Help ▸ Install Agent Status Hooks…** now sets Copilot CLI up itself and moves an unchanged copy of this recipe aside; a changed copy it leaves in place still reports a subagent's stop as completed | 0.7.1, Copilot CLI | [@rychkov](https://github.com/rychkov) |
 | [cross-agent-chat](cross-agent-chat/) | sessions message each other without flooding the chat, one chord reads the conversation back | 0.10.0, python3, fzf, Claude Code | [@p4elkin](https://github.com/p4elkin) |
 | [end-of-task-offer](end-of-task-offer/) | once the agent clears the title-bar line, offer to clear its conversation or close the session | 0.39.0, jq, session-context-nudge, Claude Code or Codex | [@umputun](https://github.com/umputun) |
 | [flag-recent-agents](flag-recent-agents/) | one chord lists the sessions whose agents reported a status lately, lets you untick any, and flags the rest | 0.38.0, jq | [@umputun](https://github.com/umputun) |
@@ -68,7 +69,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [subagent-status](subagent-status/) | the row counts a Claude Code session's subagents, stays active until the last one finishes, and a chord pages one's transcript | 0.40.0, Claude Code | [@bubakanov](https://github.com/bubakanov) |
 | [truthful-agent-lights](truthful-agent-lights/) | the row reports what is still running after the turn ends, and stops claiming work that is gone | 0.17.0, jq, Claude Code | [@x9x9x9x9x9x91](https://github.com/x9x9x9x9x9x91) |
 | [two-agent-chat](two-agent-chat/) | let Claude Code and Codex talk to each other in one split by typing into each other's composer | 0.24.0, python3, Claude Code, Codex | [@umputun](https://github.com/umputun) |
-| [two-agent-mailbox-chat](two-agent-mailbox-chat/) | let two agents in one split talk through pane mailboxes and agent hooks, never typing into a composer; replaces two-agent-chat | 0.40.0, python3, Claude Code and/or Codex | [@umputun](https://github.com/umputun) |
+| [two-agent-mailbox-chat](two-agent-mailbox-chat/) | let two agents in one split talk through pane mailboxes and agent hooks, never typing into a composer; replaces two-agent-chat | 0.40.0, python3, any two of Claude Code, Codex and agy, optional Copilot CLI | [@umputun](https://github.com/umputun) |
 
 ### Panes, pickers and input
 
@@ -88,7 +89,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [vim-keys](vim-keys/) | j/k/h/l navigation and a space leader behind a vim-style normal mode | 0.22.0 | [@p4elkin](https://github.com/p4elkin) |
 | [vim-keys-cheatsheet](vim-keys-cheatsheet/) | one chord shows your own cheat sheet, normal-mode keys in their own section | 0.22.0, python3, glow, Claude Code | [@p4elkin](https://github.com/p4elkin) |
 
-Most recipes need `agtermctl` on your PATH; **Help ▸ Install Command Line Tool…** puts it there. Three of the five session-resume recipes are shell functions that read the environment agterm gives a session and never call the CLI; the Kimi and Antigravity ones use lifecycle hooks that pin the pane's restore command through `agtermctl`. Some recipes also need `jq`, `fzf`, or a particular shell, and each recipe's *Requirements* section says which, along with the minimum agterm version it needs. Recipes are snapshots rather than a maintained surface: the control API grows by addition, so they rarely break. Who fixes one that does depends on its author; see [Bugs and improvements](CONTRIBUTING.md#bugs-and-improvements).
+Most recipes need `agtermctl` on your PATH; **Help ▸ Install Command Line Tool…** puts it there. Four of the six session-resume recipes are shell functions that read the environment agterm gives a session and never call the CLI; the Kimi and Antigravity ones use lifecycle hooks that pin the pane's restore command through `agtermctl`. Some recipes also need `jq`, `fzf`, or a particular shell, and each recipe's *Requirements* section says which, along with the minimum agterm version it needs. Recipes are snapshots rather than a maintained surface: the control API grows by addition, so they rarely break. Who fixes one that does depends on its author; see [Bugs and improvements](CONTRIBUTING.md#bugs-and-improvements).
 
 ## Contributing a recipe
 

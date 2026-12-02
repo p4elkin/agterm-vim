@@ -134,6 +134,10 @@ struct PresentationFramesTests {
             page: "p8", token: "t8", source: .document(path: "/tmp/agdoc/pr.html"), identity: "pr.html",
             chromeless: false, javascript: false, navigation: false, browse: false, persistent: false, backgroundColor: nil,
             pane: nil, sizePercent: 95, follow: false))),
+        PresentationFrame(gen: 1, rev: 56, body: .pageRequest(PresentationPage(
+            page: "p11", token: "t11", source: .pdf(path: "/tmp/docs/spec.pdf"), identity: "spec.pdf",
+            chromeless: false, javascript: false, navigation: false, browse: false, persistent: false, backgroundColor: nil,
+            pane: nil, sizePercent: 95, follow: false))),
         PresentationFrame(gen: 1, rev: 54, body: .pageRequest(PresentationPage(
             page: "p9", token: "t9", source: .markdown(path: "/tmp/notes/README.md"), identity: "README.md",
             chromeless: false, javascript: false, navigation: true, browse: false, persistent: false, backgroundColor: nil,
@@ -147,6 +151,10 @@ struct PresentationFramesTests {
             chromeless: false, javascript: false, navigation: false, browse: false, persistent: false, backgroundColor: nil,
             pane: nil, sizePercent: 95, follow: false, textLog: TextLog(tail: 200, follow: true),
             textSeed: PresentationTextState(following: false, query: "error", revision: 3, wrap: true)))),
+        PresentationFrame(gen: 1, rev: 59, body: .pageRequest(PresentationPage(
+            page: "p11", token: "t11", source: .file(path: "/tmp/drop.html", grantRoot: nil), identity: "drop.html",
+            chromeless: false, javascript: true, navigation: false, browse: false, persistent: false, backgroundColor: nil,
+            pane: nil, sizePercent: nil, follow: false, acceptFiles: true))),
         PresentationFrame(gen: 1, rev: 56, body: .pageCommand(PresentationPageCommand(page: "p10", seq: 1, action: .follow, toggle: .toggle))),
         PresentationFrame(gen: 1, rev: 57, body: .pageCommand(PresentationPageCommand(page: "p10", seq: 2, action: .search, query: "timeout"))),
         PresentationFrame(gen: 1, rev: 58, body: .pageCommand(PresentationPageCommand(page: "p10", seq: 3, action: .changes, step: .prev))),
@@ -351,7 +359,7 @@ struct PresentationFramesTests {
         let request = String(decoding: try PresentationCodec.encode(PresentationFrame(gen: 1, rev: 1, body: .pageRequest(page))), as: UTF8.self)
         let report = String(decoding: try PresentationCodec.encode(PresentationFrame(gen: 1, rev: 2, body: .pageState(state))), as: UTF8.self)
 
-        #expect(!request.contains("textLog") && !request.contains("textSeed"))
+        #expect(!request.contains("textLog") && !request.contains("textSeed") && !request.contains("acceptFiles"))
         #expect(!report.contains(#""text""#))
     }
 

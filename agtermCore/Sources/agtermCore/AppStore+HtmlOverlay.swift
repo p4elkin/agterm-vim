@@ -453,6 +453,14 @@ extension AppStore {
         return slot.pane.map { closePaneOverlay(slot.session.id, pane: $0) } ?? closeOverlay(slot.session.id)
     }
 
+    /// closeViewerOnEscape closes page `id` for an Esc it left unhandled, only while it is the viewer on top of a
+    /// terminal session. A web page keeps Esc for its own forms, and a page companion is its session, which Esc never ends.
+    @discardableResult public func closeViewerOnEscape(_ id: UUID) -> Bool {
+        guard let slot = htmlOverlaySlot(id), slot.session.content == .terminal,
+              let page = slot.session.topmostHtmlOverlay, page.id == id, page.source.kind.isViewer else { return false }
+        return closeHtmlOverlay(id)
+    }
+
     /// htmlOverlayNodes lists the pages in `session`'s slots, session-wide first: a local page as its web view last
     /// reported it, a page shown on the presenting Mac as that Mac last reported it, with no zoom of this Mac's.
     func htmlOverlayNodes(_ session: Session, zoom: Double?) -> [ControlHtmlOverlayNode]? {
@@ -468,7 +476,7 @@ extension AppStore {
 
     private func htmlOverlayNode(_ page: HtmlOverlay, pane: OverlayPane?, zoom: Double?, hidden: Bool,
                                  remote: Bool = false) -> ControlHtmlOverlayNode {
-        var file: String?, cwd: String?, url: String?, image: String?, markdown: String?, document: String?
+        var file: String?, cwd: String?, url: String?, image: String?, markdown: String?, document: String?, pdf: String?
         var text: ControlTextOverlayNode?
         switch page.source {
         case .file(let path, let grantRoot): (file, cwd) = (path, grantRoot)
@@ -477,6 +485,7 @@ extension AppStore {
         case .image(let path), .replica(let path, .image): image = path
         case .markdown(let path), .replica(let path, .markdown): markdown = path
         case .document(let path), .replica(let path, .document): document = path
+        case .pdf(let path), .replica(let path, .pdf): pdf = path
         case .unreadable: break
         case .text(let path, let line), .replica(let path, .text(let line)):
             let log = page.logState
@@ -491,11 +500,11 @@ extension AppStore {
                                           files: page.textFiles.map { ControlTextFilesNode(count: $0.count, current: $0.current, path: $0.path) },
                                           wrap: page.textWrap ? true : nil, expand: page.textExpand ? true : nil)
         }
-        return ControlHtmlOverlayNode(pane: pane?.rawValue, file: file, cwd: cwd, url: url, image: image, markdown: markdown, document: document, text: text,
+        return ControlHtmlOverlayNode(pane: pane?.rawValue, file: file, cwd: cwd, url: url, image: image, markdown: markdown, document: document, pdf: pdf, text: text,
                                       state: page.loadState.rawValue,
                                       error: page.loadError, page: page.current?.page, title: page.current?.title,
                                       canGoBack: page.current?.canGoBack, canGoForward: page.current?.canGoForward,
-                                      navigation: page.navigation ? true : nil, javascript: page.javascript,
+                                      navigation: page.navigation ? true : nil, javascript: page.javascript, acceptFiles: page.acceptFiles,
                                       chromeless: page.chromeless, zoom: zoom, id: page.id.uuidString,
                                       persistent: page.persistent, browse: page.browse, hidden: hidden ? true : nil,
                                       remote: remote ? true : nil, replica: page.replicaOf == nil ? nil : true,

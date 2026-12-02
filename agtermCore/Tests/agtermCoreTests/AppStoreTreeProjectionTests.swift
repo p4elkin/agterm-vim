@@ -1140,6 +1140,24 @@ struct AppStoreTreeProjectionTests {
         #expect(String(decoding: data, as: UTF8.self).contains(#""document":"\/tmp\/agdoc\/pr.html""#))
     }
 
+    @Test func aPdfPageProjectsOnlyItsPdfSource() throws {
+        let store = makeStore()
+        let workspace = store.addWorkspace(name: "work")
+        let session = try #require(store.addSession(toWorkspace: workspace.id, cwd: "/tmp"))
+        let page = HtmlOverlay(source: .pdf(path: "/tmp/docs/spec.pdf"))
+        #expect(store.openHtmlOverlay(session.id, pane: nil, overlay: page, sizePercent: 95) == nil)
+
+        let node = try #require(store.controlTree().workspaces[0].sessions[0].htmlOverlays?.first)
+
+        #expect(node == ControlHtmlOverlayNode(pane: nil, pdf: "/tmp/docs/spec.pdf", state: "loading", error: nil,
+                                               id: page.id.uuidString))
+        let data = try JSONEncoder().encode(node)
+        #expect(try JSONDecoder().decode(ControlHtmlOverlayNode.self, from: data) == node)
+        #expect(String(decoding: data, as: UTF8.self).contains(#""pdf":"\/tmp\/docs\/spec.pdf""#))
+        let file = ControlHtmlOverlayNode(pane: nil, file: "/tmp/r.html", state: "loaded", error: nil)
+        #expect(!String(decoding: try JSONEncoder().encode(file), as: UTF8.self).contains("pdf"))
+    }
+
     @Test func aTextPageProjectsItsFileMappedLanguageAndRequestedLine() throws {
         let store = makeStore()
         let workspace = store.addWorkspace(name: "work")
@@ -1169,7 +1187,8 @@ struct AppStoreTreeProjectionTests {
         session.splitSurface = SpySurface(paneToken: "right")
         #expect(store.controlTree().workspaces[0].sessions[0].htmlOverlays == nil)
 
-        let wide = HtmlOverlay(source: .file(path: "/tmp/a/wide.html", grantRoot: "/tmp/a"), navigation: true, javascript: true)
+        let wide = HtmlOverlay(source: .file(path: "/tmp/a/wide.html", grantRoot: "/tmp/a"), navigation: true, javascript: true,
+                               acceptFiles: true)
         let right = HtmlOverlay(source: .url(try #require(URL(string: "http://localhost:5173/"))), persistent: true,
                                 browse: true, clicked: true)
         let left = HtmlOverlay(source: .file(path: "/tmp/a/bare.html", grantRoot: nil), chromeless: true)
@@ -1186,7 +1205,7 @@ struct AppStoreTreeProjectionTests {
         #expect(node.htmlOverlays == [
             ControlHtmlOverlayNode(pane: nil, file: "/tmp/a/wide.html", cwd: "/tmp/a", state: "loading", error: nil,
                                    page: "/tmp/a/second.html", title: "Second", canGoBack: true, canGoForward: false,
-                                   navigation: true, javascript: true, id: wide.id.uuidString),
+                                   navigation: true, javascript: true, acceptFiles: true, id: wide.id.uuidString),
             ControlHtmlOverlayNode(pane: "left", file: "/tmp/a/bare.html", state: "loading", error: nil, chromeless: true,
                                    id: left.id.uuidString),
             ControlHtmlOverlayNode(pane: "right", url: "http://localhost:5173/", state: "failed", error: "not found",
@@ -1202,6 +1221,8 @@ struct AppStoreTreeProjectionTests {
         #expect(json.contains(#""persistent":true"#))
         #expect(json.contains(#""browse":false"#))
         #expect(json.contains(#""browse":true"#))
+        #expect(json.contains(#""acceptFiles":false"#))
+        #expect(json.contains(#""acceptFiles":true"#))
         #expect(json.components(separatedBy: #""clicked":true"#).count == 2)
         #expect(!json.contains(#""clicked":false"#))
     }
@@ -1210,6 +1231,7 @@ struct AppStoreTreeProjectionTests {
         let node = try JSONDecoder().decode(ControlHtmlOverlayNode.self, from: Data(
             #"{"url":"http://localhost:5173/","state":"loaded","javascript":false}"#.utf8))
         #expect(!node.browse)
+        #expect(!node.acceptFiles)
         #expect(node.hidden == nil)
         #expect(node.clicked == nil)
     }

@@ -195,10 +195,12 @@ public final class RemotePresentationClient {
     /// observer is a client that only follows the origin's companion membership, for a row the origin shows its asks
     /// and pages to itself: it never asks for the presenter role and answers nothing but pings.
     public let observer: Bool
+    // advertises `page.accept`: only a client whose page renderer takes drops and pastes as paths says so
+    private let acceptsFiles: Bool
 
     public init(argv: [String], presentationVersion: Int?, transport: RemotePresentationTransport,
                 effects: RemotePresentationEffects, leads: @escaping @MainActor () -> Bool = { false },
-                now: @escaping () -> Date = Date.init, observer: Bool = false) {
+                now: @escaping () -> Date = Date.init, observer: Bool = false, acceptsFiles: Bool = false) {
         self.argv = argv
         self.presentationVersion = presentationVersion
         self.transport = transport
@@ -206,6 +208,7 @@ public final class RemotePresentationClient {
         self.leads = leads
         self.now = now
         self.observer = observer
+        self.acceptsFiles = acceptsFiles
     }
 
     /// Opens the stream. An origin that predates the protocol is never launched at all.
@@ -475,7 +478,8 @@ public final class RemotePresentationClient {
         link = opened
         // an observer never presents, so it never takes a forwarded request either
         let kinds = observer ? Self.observerKinds
-            : PresentationHub.supportedKinds + (effects.controlForward == nil ? [] : ["forward"])
+            : PresentationHub.supportedKinds.filter { acceptsFiles || $0 != PresentationHub.pageAcceptKind }
+                + (effects.controlForward == nil ? [] : ["forward"])
         let hello = PresentationHello(version: PresentationCodec.version, kinds: kinds, mode: observer ? .mirror : .presenter)
         send(.hello(hello), on: opened)
     }

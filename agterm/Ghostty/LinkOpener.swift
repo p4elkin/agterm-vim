@@ -27,6 +27,9 @@ struct LinkOpener {
     /// document shows a local HTML file over the session at the given size percent (nil for full size), with no file
     /// grant or bridge, and reports through its completion whether it did; false reveals the file.
     var document: (URL, UUID, Int?, @escaping @MainActor (Bool) -> Void) -> Void = { _, _, _, done in done(false) }
+    /// pdf shows a local PDF file over the session at the given size percent (nil for full size), with no file grant or
+    /// bridge, and reports through its completion whether it did; false reveals the file.
+    var pdf: (URL, UUID, Int?, @escaping @MainActor (Bool) -> Void) -> Void = { _, _, _, done in done(false) }
     var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     /// helper starts an agterm-agents link helper as (name, arguments, session) and says whether it started;
@@ -128,6 +131,9 @@ struct LinkOpener {
         case .document(let url, let session, let percent):
             let reveal = reveal
             document(url, session, percent) { shown in if !shown { reveal(url) } }
+        case .pdf(let url, let session, let percent):
+            let reveal = reveal
+            pdf(url, session, percent) { shown in if !shown { reveal(url) } }
         case .reveal(let url): reveal(url)
         case .forwardRemote(let raw, let session):
             if click.reveals { return refuse(session, .revealIntent) }

@@ -139,6 +139,24 @@ class HtmlPageTestCase: XCTestCase {
         _ = try await inRenderer("window.dispatchEvent(new KeyboardEvent('keydown', { key: \(try json(key)) })); true", view)
     }
 
+    func sendEscape(to window: NSWindow, repeating: Bool = false) throws {
+        try sendKey("\u{1b}", keyCode: 53, to: window, repeating: repeating)
+    }
+
+    func sendKey(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], to window: NSWindow,
+                 repeating: Bool = false) throws {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: repeating && type == .keyDown, keyCode: keyCode))
+            // NSApplication offers a ⌘ chord as a key equivalent before the window dispatches it, and on macOS 26
+            // NSWindow.sendEvent turns an unclaimed ⌘. straight into cancelOperation: without a keyDown
+            if type == .keyDown, modifiers.contains(.command), window.performKeyEquivalent(with: event) { continue }
+            window.sendEvent(event)
+        }
+    }
+
     func shown(_ overlay: HtmlOverlay) throws -> (HtmlOverlayPage, NSWindow) {
         let page = registry.page(for: overlay, store: store)
         return (page, try host(page.webView))
@@ -149,11 +167,11 @@ class HtmlPageTestCase: XCTestCase {
 
     /// replicaLink serves a replica page's fetches, and the tail of `log` when set, from this Mac's disk, as a page
     /// channel serves them from the origin.
-    func replicaLink(log: String? = nil) -> HtmlReplicaLink {
+    func replicaLink(log: String? = nil, mimeType: String = "application/octet-stream") -> HtmlReplicaLink {
         HtmlReplicaLink(fetch: { [weak self] path, _ in
             self?.fetched.append(path)
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
-            return HtmlPageResource(mimeType: "application/octet-stream", chunks: AsyncThrowingStream {
+            return HtmlPageResource(mimeType: mimeType, chunks: AsyncThrowingStream {
                 $0.yield(data)
                 $0.finish()
             })
@@ -176,6 +194,18 @@ class HtmlPageTestCase: XCTestCase {
                                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let url = pages.appendingPathComponent(name)
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
+        return url.path
+    }
+
+    func writePDF(_ name: String, pages count: Int) throws -> String {
+        let url = pages.appendingPathComponent(name)
+        var box = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &box, nil))
+        for _ in 0..<count {
+            context.beginPDFPage(nil)
+            context.endPDFPage()
+        }
+        context.closePDF()
         return url.path
     }
 }

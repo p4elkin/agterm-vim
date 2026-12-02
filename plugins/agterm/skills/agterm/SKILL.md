@@ -1,27 +1,26 @@
 ---
 name: agterm
 description: >
-  Drive the agterm macOS terminal via agtermctl:
+  Drive the agterm terminal via agtermctl:
   manage and move sessions, companions, workspaces, top-level sessions; split panes; toggle scratch; run/hide/show overlays;
-  read exit status; show HTML pages, URLs or dev servers in an overlay or as a
-  page row;
-  post a HUD/caption/notification/sidebar activity line; message panes; show a picker, question or input dialog; show images/markdown/code/JSONL; type
+  read exit status; show HTML pages (taking dropped files), URLs or dev servers in an overlay/page row;
+  post a HUD/caption/notification/sidebar activity line; message panes; show a picker, question or input dialog; show images/markdown/code/JSONL/PDF; type
   into or restart a pane by id, copy selection, set clipboard, paste files/images, search scrollback; manage windows, font size,
   theme; reload or edit the keymap, event hooks and agterm-scoped ghostty config; run a custom command or file renderer; read
-  a closed window's session screen; subscribe to status, notify, lifecycle, selection,
+  a closed window's screen; subscribe to status, notify, lifecycle, selection,
   pane, tree and launch events; wait on agent status.
   Covers window/workspace/session addressing, session links, AGTERM_* variables,
-  another Mac's sessions or windows, agterm-server hosts, cookbook recipes, version and upgrades, diagnosing
+  another Mac's sessions/windows, agterm-server hosts, cookbook recipes, version/upgrades, diagnosing
   problems, filing a bug or feature request.
 when_to_use: >
   Trigger on: agterm, agtermctl, AGTERM_SESSION_ID, and, from inside a session, plain requests such as
   split the pane, print a link that jumps to a session, use my own renderer or viewer for clicked files, close the overlay, hide the overlay for a moment, show a message over the session, show a question dialog, agtermctl ask,
   ask the user to type a value or a message, let the user pick one or several items from a list,
-  show an image inline, show this markdown file rendered, show this source file or log at a line,
+  show an image inline, show this markdown file rendered, show this PDF, show this source file or log at a line,
   show me the diff of a file or the changes as links, tail or follow this log file,
   search the log or text page in the overlay, wrap long lines in the text or log page,
   show a JSONL file or expand its records, show this HTML page or artifact, make an HTML page or explainer for this and show
-  it, make a page that switches sessions or returns a choice, preview the report you generated, show this
+  it, make a page that switches sessions or returns a choice, make a page that takes dropped or pasted files, preview the report you generated, show this
   URL or the running dev server, keep me logged in to a page shown in an overlay,
   put a session outside any workspace, make a top-level session, search the scrollback,
   flag every session in a workspace, tint a session or workspace row a color, show status or activity under a session in the sidebar, make a companion session,
@@ -606,7 +605,7 @@ omitted when expanded).
   renders the pane opaque, overriding window translucency, so it shows; a `color` takes no opacity and
   honors the Settings window translucency instead.)
 - `session rebased show (--diff RANGE [--working-tree] | --file PATH[:LINE])` · `session rebased toggle` (fork only).
-- `session overlay open (<command> [--cwd DIR] [--wait] [--block] | --html FILE [--cwd DIR] [--navigation | --chromeless] [--js] [--block] | --url URL [--navigation | --chromeless] [--js] | --image FILE | --markdown FILE [--navigation] | --text FILE [--line N] | --rebased [--cwd DIR] [--project DIR] [--diff RANGE [--working-tree] | --file PATH[:LINE]] [--on-close COMMAND]) [--size-percent N [--width PT] [--height PT]] [--background-color #rrggbb] [--follow] [--pane left|right]` ·
+- `session overlay open (<command> [--cwd DIR] [--wait] [--block] | --html FILE [--cwd DIR] [--navigation | --chromeless] [--js [--accept-files]] [--block] | --url URL [--navigation | --chromeless] [--js] | --image FILE | --markdown FILE [--navigation] | --text FILE [--line N] | --pdf FILE | --rebased [--cwd DIR] [--project DIR] [--diff RANGE [--working-tree] | --file PATH[:LINE]] [--on-close COMMAND]) [--size-percent N [--width PT] [--height PT]] [--background-color #rrggbb] [--follow] [--pane left|right]` ·
   `session overlay resize (--size-percent N [--width PT] [--height PT] | --width PT [--height PT] | --height PT | --full)` ·
   `session overlay close [--pane left|right]` ·
   `session overlay hide|show|toggle [--pane left|right]` ·
@@ -985,6 +984,10 @@ from another Mac, open it with `--markdown`. Read back `markdown` in `htmlOverla
 A ⌘-clicked `.html` or `.htm` path shows as a page with scripts off, no tagged controls, no access to other
 files and no network loads, read back as `document`. A page that needs its scripts, its controls or files beside it opens with `--html`.
 
+Show a PDF with `--pdf FILE`, the page a ⌘-click on a `.pdf` path opens: macOS's PDF view with the document's
+scripts off, no bridge and no network loads; a web link in it goes to the browser after the user confirms. A file
+that does not start with `%PDF-` or is over 64 MB is refused. Read back `pdf` in `htmlOverlays`.
+
 ## Showing a source file or log at a line
 
 Show a source, config, text or log file read-only with `--text`, scrolled to and marking `--line`:
@@ -1026,7 +1029,7 @@ agtermctl session overlay search --next --target "$AGTERM_SESSION_ID"  # prints 
 
 Matching is case-insensitive plain text. A step pauses a following log page, so the match stays in view; setting the
 query does not. Read back `text.search` (`{query, matches, current}`). The user has the same search in the page's
-bar: `/` or ⌘F focuses it, `n`/`N` step, Esc clears; on a log page `F` toggles follow, `G`/End goes to the bottom and
+bar: `/` or ⌘F focuses it, `n`/`N` step, Esc clears the search or leaves the box, otherwise closes the page; on a log page `F` toggles follow, `G`/End goes to the bottom and
 follows, `g`/Home to the top. A step before the page loads is refused `page not loaded`.
 
 Long lines of a text, log or diff page run off its right edge until wrapped:
@@ -1226,6 +1229,11 @@ A button outside a form needs `type="button"`.
 - Rows written into the file are a snapshot. For a live list open the page with `--js` and call
   `agterm.request(cmd, {target, args})`, which returns a promise with the reply: build rows from
   `agterm.request('tree')` and redraw on a Refresh button.
+- A page that should take files dropped or pasted on it (an inbox, an attachment picker) opens with
+  `--js --accept-files`. agterm turns each drop or paste of files, or of an image offered alone, into paths,
+  like a pane paste, and fires `agterm:files` on `window` with `{paths, kind: "drop"|"paste", x?, y?}`
+  carrying paths only; register the listener while the page loads. Check `htmlOverlays[].acceptFiles` before
+  relying on it. Details in reference.md.
 - A `--js` page opened with `--size-percent` can fit its panel to its content, keeping the width:
   `agterm.request('session.overlay.resize', {args: {height: Math.ceil(content.offsetHeight * zoom)}})` after
   layout and `document.fonts.ready`, with `zoom` from the page's `htmlOverlays` entry in `tree`. Measure a

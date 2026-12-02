@@ -85,9 +85,9 @@ public final class PresentationHub {
     /// The frame kinds this origin can produce.
     /// `name` is both directions: an origin listing it publishes `name` and accepts a viewer's `rename`.
     public static let supportedKinds = ["status", "hud", "notify", "message", "mail", "context", "info", "layout", "sound", askFormKind, askOtherKind,
-                                        "name", overlayPointsKind, pageContentKind, pageDocumentKind, pageLinksKind, statusShapesKind,
+                                        "name", overlayPointsKind, pageContentKind, pageDocumentKind, pagePdfKind, pageLinksKind, statusShapesKind,
                                         statusCheckmarkKind, linkClickKind, linkSnapshotKind, pendingSnapshotKind, jobTokenKind, pageForwardKind,
-                                        pageTextKind, pageFilesKind, pageExpandKind, statusClearKind, restartRespawnKind, presenterVacantKind,
+                                        pageTextKind, pageFilesKind, pageExpandKind, pageAcceptKind, statusClearKind, restartRespawnKind, presenterVacantKind,
                                         leadReportKind, offerIdentityKind, endedKind, companionsKind]
                                         + pageKinds + pickKinds
     /// companionsKind is a viewer's capability of following the session's companion membership.
@@ -128,6 +128,8 @@ public final class PresentationHub {
     public static let pageContentKind = "page.content"
     /// pageDocumentKind advertises the clicked-HTML document page source.
     public static let pageDocumentKind = "page.document"
+    /// pagePdfKind advertises the PDF page source.
+    public static let pagePdfKind = "page.pdf"
     /// pageLinksKind advertises a markdown page that follows its links under `PresentationPage.markdownLinks`; an older
     /// presenter would fetch the original spelling and `.md` pictures, so it is handed the page without links.
     public static let pageLinksKind = "page.links"
@@ -141,6 +143,9 @@ public final class PresentationHub {
     public static let pageFilesKind = "page.files"
     /// pageExpandKind advertises the JSON Lines expand toggle, a page action an older `page.text` presenter cannot decode.
     public static let pageExpandKind = "page.expand"
+    /// pageAcceptKind advertises a page that takes dropped and pasted files as paths; a presenter without it would hand
+    /// an image pasted or dropped there to WebKit, so it is never handed such a page.
+    public static let pageAcceptKind = "page.accept"
     /// statusShapesKind advertises the expanded status-shape set.
     public static let statusShapesKind = "status.shapes"
     /// statusCheckmarkKind advertises `StatusShape.checkmark`, added after `status.shapes` shipped.

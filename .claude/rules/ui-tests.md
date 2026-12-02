@@ -11,6 +11,8 @@ These run inside the app, so a mistake can kill the host instead of failing an a
 - The run draws nothing on screen. `HostedWindowHider`, the test bundle's principal class, makes every
   window created after bundle load start at `alphaValue` 0; the launch window predates it and is covered
   by `HostedTestPlaceholder`. Windows stay ordered in and key-eligible, so `isVisible` assertions hold.
+  `isKeyWindow` still reads false after `makeKeyAndOrderFront`, since the host never activates the app, while
+  `firstResponder` tracks; a key-window gate cannot be exercised there.
   A test that needs an opaque window sets `alphaValue` itself. View captures (`cacheDisplay`,
   `ImageRenderer`, `WKWebView.takeSnapshot`) are unaffected; a screen-composite capture would be blank.
   A popped-up `NSMenu` is a window-server surface outside `NSApp.windows`, so the hook cannot reach it.
@@ -55,6 +57,16 @@ These run inside the app, so a mistake can kill the host instead of failing an a
   hit-tested view fired `onTapGesture`, not even on a plain `Color` (2026-11-23).
   Pin the gesture's action in a hosted test; check pointer delivery in `agtermUITests`,
   or in an isolated Debug instance when it needs a live fixture.
+- `NSWindow.sendEvent` skips the key-equivalent pass `NSApplication` runs first, and on macOS 26 it turns an
+  unclaimed `⌘.` straight into `cancelOperation:` with no `keyDown`; macOS 27 still sends it to `keyDown`.
+  A hosted test sending a ⌘ chord offers it to `window.performKeyEquivalent` first, as
+  `HtmlPageTestCase.sendKey` does. Owner PRs skip the hosted job, so a hosted test that fails only on CI's
+  macOS 26 first fails on the master push; a throwaway branch with a push-triggered workflow runs it there first.
+- Never pass a fake `NSDraggingInfo` to `WKWebView`'s own `performDragOperation`: the host exits with code 1 at
+  the start of the next test. Assert what agterm decides before handing over (`HtmlOverlayFileDrop.admits`, the
+  `draggingEntered` answer), as `HtmlOverlayFileDropTests` does.
+- A hosted `_killWebContentProcess` on a page's web view never reaches `webViewWebContentProcessDidTerminate`;
+  call the delegate method directly. The document is still alive then, so its scripts keep running.
 - Never stub `GhosttyApp`; its handler is the only crash record.
 - `AGTERM_HOSTED_TESTS=1`, set by the `agtermTests` scheme, renders `HostedTestPlaceholder`, skips the
   launch `NSApp.activate()`, and skips the scene task that assigns `appDelegate.library`; it stays nil.
@@ -86,10 +98,11 @@ These run inside the app, so a mistake can kill the host instead of failing an a
   the literal `** TEST SUCCEEDED **` marker or read `${PIPESTATUS[0]}`. A failing run has been reported as
   a pass this way.
 - Default UI-test launches bypass live-session wrapping through the existing UI-test sentinel. Only
-  `ZmxLiveUITests` sets `AGTERM_UITEST_ENABLE_ZMX=1`: the focused zmx persistence tests and
-  `testAWorkspaceWithASplitMovesToAnotherWindowAndKeepsItsDaemons`, which needs live daemons to prove a
-  window transfer keeps them. Its teardown must kill the exact test daemons, in every window, so they
-  cannot leak into later tests.
+  `ZmxLiveUITests` and `ScreenshotUITests` opt in (`enablesZmxForUITest`, which sets
+  `AGTERM_UITEST_ENABLE_ZMX=1`); each kills its exact test daemons in teardown through the shared
+  `reapTestDaemons` in `agtermUITests/ZmxTestDaemons.swift`, so none leak into later tests.
+  `testAWorkspaceWithASplitMovesToAnotherWindowAndKeepsItsDaemons` is in `ZmxLiveUITests` because it needs live
+  daemons to prove a window transfer keeps them.
 - Pass a temporary `AGTERM_STATE_DIR` in the launch environment; `agtermApp.restoredStore()` honors it.
   Verify the native `Open Directory...` panel manually.
 - **Use `app.launchForUITest()`, never `app.launch()`.** FB11763863 on macOS 15+/Xcode 16+, including
@@ -200,6 +213,9 @@ These run inside the app, so a mistake can kill the host instead of failing an a
   EPERM. A test needing an HTTP server has the app run it in a background session
   (`session.new` with `/usr/bin/python3 -m http.server PORT --bind 127.0.0.1 --directory DIR`) and polls
   it from the runner as a client; see `ControlHtmlOverlayUITests`.
+- A file URL the sandboxed runner writes to `NSPasteboard.general` never reaches the app, but PNG data does:
+  a paste test that needs a real menu seeds an image-only board through `seedPasteboard`, as
+  `ControlHtmlOverlayUITests`' right-click Paste test does, and leaves Finder URLs to hosted tests.
 
 ## Runs from a shell in the live terminal
 
@@ -222,3 +238,8 @@ These run inside the app, so a mistake can kill the host instead of failing an a
   connecting. Both runners recovered once Eugene allowed the pending authorization, with the same stale
   session host and the same `testmanagerd` still running, so neither needs a restart. SIP refuses
   `launchctl kickstart -k` on `testmanagerd`. [Unverified] which authorization that was.
+  One measured cause (2026-11-30) is a pending authentication request: coreauthd logged `evaluatePolicy:2` with
+  the option `2 = "Enable UI Automation"` for `/usr/libexec/testmanagerd` in the timed-out run's window, and
+  tccd logged no `-67034`. `automationmodetool` with no argument says whether Automation Mode needs
+  authentication. When that request is in the log (subsystem `com.apple.LocalAuthentication`), ask Eugene to be at the
+  keyboard for the retry; the next run with him there passed.

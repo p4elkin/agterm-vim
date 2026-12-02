@@ -33,6 +33,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public let page: HtmlSource?
     public let navigation: Bool
     public let javascript: Bool
+    public let acceptFiles: Bool
     public let chromeless: Bool
     public let persistent: Bool
     public let browse: Bool
@@ -57,7 +58,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
 
     public init(command: String, cwd: String?, wait: Bool, sizePercent: Int?, backgroundColor: String?,
                 follow: Bool = false, pane: OverlayPane? = nil, resolved: Bool = false, page: HtmlSource? = nil,
-                navigation: Bool = false, javascript: Bool = false, chromeless: Bool = false,
+                navigation: Bool = false, javascript: Bool = false, acceptFiles: Bool = false, chromeless: Bool = false,
                 persistent: Bool = false, browse: Bool = false, rebased: Bool = false, rebasedDiff: RebasedDiff? = nil,
                 rebasedView: RebasedView? = nil, rebasedProject: String? = nil, rebasedOnClose: String? = nil,
                 points: OverlayPointSize = OverlayPointSize(), clicked: Bool = false, imagePixels: ImagePixels? = nil,
@@ -79,6 +80,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
         self.page = page
         self.navigation = navigation
         self.javascript = javascript
+        self.acceptFiles = acceptFiles
         self.chromeless = chromeless
         self.persistent = persistent
         self.browse = browse
@@ -93,9 +95,9 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public func with(imagePixels: ImagePixels) -> ControlSessionOverlayOpenOptions {
         ControlSessionOverlayOpenOptions(command: command, cwd: cwd, wait: wait, sizePercent: sizePercent,
                                          backgroundColor: backgroundColor, follow: follow, pane: pane, resolved: resolved,
-                                         page: page, navigation: navigation, javascript: javascript, chromeless: chromeless,
-                                         persistent: persistent, browse: browse, rebased: rebased, rebasedDiff: rebasedDiff,
-                                         rebasedView: rebasedView, rebasedProject: rebasedProject,
+                                         page: page, navigation: navigation, javascript: javascript, acceptFiles: acceptFiles,
+                                         chromeless: chromeless, persistent: persistent, browse: browse, rebased: rebased,
+                                         rebasedDiff: rebasedDiff, rebasedView: rebasedView, rebasedProject: rebasedProject,
                                          rebasedOnClose: rebasedOnClose, points: points, clicked: clicked,
                                          imagePixels: imagePixels, textLog: textLog, forwardedTo: forwardedTo,
                                          markdownLinks: markdownLinks)
@@ -105,9 +107,9 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public func with(markdownLinks: MarkdownLinkGrant?) -> ControlSessionOverlayOpenOptions {
         ControlSessionOverlayOpenOptions(command: command, cwd: cwd, wait: wait, sizePercent: sizePercent,
                                          backgroundColor: backgroundColor, follow: follow, pane: pane, resolved: resolved,
-                                         page: page, navigation: navigation, javascript: javascript, chromeless: chromeless,
-                                         persistent: persistent, browse: browse, rebased: rebased, rebasedDiff: rebasedDiff,
-                                         rebasedView: rebasedView, rebasedProject: rebasedProject,
+                                         page: page, navigation: navigation, javascript: javascript, acceptFiles: acceptFiles,
+                                         chromeless: chromeless, persistent: persistent, browse: browse, rebased: rebased,
+                                         rebasedDiff: rebasedDiff, rebasedView: rebasedView, rebasedProject: rebasedProject,
                                          rebasedOnClose: rebasedOnClose, points: points, clicked: clicked,
                                          imagePixels: imagePixels, textLog: textLog, forwardedTo: forwardedTo,
                                          markdownLinks: markdownLinks)

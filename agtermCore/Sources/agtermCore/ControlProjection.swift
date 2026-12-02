@@ -580,7 +580,7 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
 public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// pane is the pane role, omitted for the session-wide slot.
     public let pane: String?
-    /// file, url, image, markdown, document and text name the source; exactly one is set.
+    /// file, url, image, markdown, document, pdf and text name the source; exactly one is set.
     public let file: String?
     /// cwd is a file page's read grant, omitted when it has none.
     public let cwd: String?
@@ -589,6 +589,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     public let markdown: String?
     /// document is an HTML file a terminal click opened, shown with no file grant or bridge.
     public let document: String?
+    /// pdf is a PDF file shown by WebKit's PDF view, with no file grant or bridge.
+    public let pdf: String?
     public let text: ControlTextOverlayNode?
     /// state is `loading`, `loaded` or `failed`.
     public let state: String
@@ -602,6 +604,9 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     public let navigation: Bool?
     /// javascript says whether the page may run its own scripts.
     public let javascript: Bool
+    /// acceptFiles says whether the page receives the paths of files dropped or pasted on it. Always present; an
+    /// absent key decodes as false, since an older running server omits it.
+    public let acceptFiles: Bool
     /// chromeless says whether the page shows without its identity strip. Always present; an absent key
     /// decodes as false, since an older running server omits it.
     public let chromeless: Bool
@@ -627,9 +632,10 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     public let clicked: Bool?
 
     public init(pane: String?, file: String? = nil, cwd: String? = nil, url: String? = nil, image: String? = nil,
-                markdown: String? = nil, document: String? = nil, text: ControlTextOverlayNode? = nil, state: String,
+                markdown: String? = nil, document: String? = nil, pdf: String? = nil, text: ControlTextOverlayNode? = nil, state: String,
                 error: String?, page: String? = nil, title: String? = nil, canGoBack: Bool? = nil,
-                canGoForward: Bool? = nil, navigation: Bool? = nil, javascript: Bool = false, chromeless: Bool = false,
+                canGoForward: Bool? = nil, navigation: Bool? = nil, javascript: Bool = false, acceptFiles: Bool = false,
+                chromeless: Bool = false,
                 zoom: Double? = nil, id: String? = nil, persistent: Bool = false, browse: Bool = false,
                 hidden: Bool? = nil, remote: Bool? = nil, replica: Bool? = nil, clicked: Bool? = nil) {
         self.id = id
@@ -644,6 +650,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.image = image
         self.markdown = markdown
         self.document = document
+        self.pdf = pdf
         self.text = text
         self.state = state
         self.error = error
@@ -653,6 +660,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.canGoForward = canGoForward
         self.navigation = navigation
         self.javascript = javascript
+        self.acceptFiles = acceptFiles
         self.chromeless = chromeless
         self.persistent = persistent
         self.browse = browse
@@ -660,8 +668,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case pane, file, cwd, url, image, markdown, document, text, state, error, page, title, canGoBack, canGoForward, navigation, javascript
-        case chromeless, persistent, browse, zoom, id, hidden, remote, replica, clicked
+        case pane, file, cwd, url, image, markdown, document, pdf, text, state, error, page, title, canGoBack, canGoForward, navigation, javascript
+        case acceptFiles, chromeless, persistent, browse, zoom, id, hidden, remote, replica, clicked
     }
 
     public init(from decoder: Decoder) throws {
@@ -673,6 +681,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         image = try c.decodeIfPresent(String.self, forKey: .image)
         markdown = try c.decodeIfPresent(String.self, forKey: .markdown)
         document = try c.decodeIfPresent(String.self, forKey: .document)
+        pdf = try c.decodeIfPresent(String.self, forKey: .pdf)
         text = try c.decodeIfPresent(ControlTextOverlayNode.self, forKey: .text)
         state = try c.decode(String.self, forKey: .state)
         error = try c.decodeIfPresent(String.self, forKey: .error)
@@ -682,6 +691,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         canGoForward = try c.decodeIfPresent(Bool.self, forKey: .canGoForward)
         navigation = try c.decodeIfPresent(Bool.self, forKey: .navigation)
         javascript = try c.decode(Bool.self, forKey: .javascript)
+        acceptFiles = try c.decodeIfPresent(Bool.self, forKey: .acceptFiles) ?? false
         chromeless = try c.decodeIfPresent(Bool.self, forKey: .chromeless) ?? false
         persistent = try c.decodeIfPresent(Bool.self, forKey: .persistent) ?? false
         browse = try c.decodeIfPresent(Bool.self, forKey: .browse) ?? false
