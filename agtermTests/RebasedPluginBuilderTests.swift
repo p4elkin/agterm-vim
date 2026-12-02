@@ -79,6 +79,8 @@ final class RebasedPluginBuilderTests: XCTestCase {
             assert RangeDiff.title("main", "HEAD", true, false).equals("main...HEAD");
             assert RangeDiff.title("main", "HEAD", false, true).equals("main (working tree)");
             assert RangeDiff.title("main", "HEAD", true, true).equals("main...HEAD + working tree");
+            assert RangeDiff.localSide(true) == com.intellij.vcs.CompareWithLocalDialog.LocalContent.AFTER;
+            assert RangeDiff.localSide(false) == com.intellij.vcs.CompareWithLocalDialog.LocalContent.NONE;
             var closedProject = (com.intellij.openapi.project.Project) java.lang.reflect.Proxy.newProxyInstance(
                 BridgeContracts.class.getClassLoader(), new Class<?>[]{com.intellij.openapi.project.Project.class},
                 (proxy, method, arguments) -> method.getName().equals("isDisposed") ? true : null);
