@@ -119,6 +119,8 @@ directory (the excerpts, each labelled with its path and line range), with the n
 cannot be combined with `--fit`, and a draft review never takes it: it stays plain, so an empty stdout keeps
 meaning a clean draft.
 
+A ```` ```mermaid ```` block renders as its diagram, so a context document can show a flow instead of describing it.
+
 A context document is laid out per question: a heading, then a short context of two to four lines that is enough
 to understand what is being asked, then the question, then the detailed context. The details say in prose what
 changes and why, and quote only the lines needed to decide, never a diff. Pin the card to the short context's last

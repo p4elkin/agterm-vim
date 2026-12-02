@@ -37,6 +37,9 @@ from typing import NoReturn
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 MARKDOWN_IT = ASSETS / "markdown-it-14.1.0.min.js"
 HIGHLIGHT = ASSETS / "highlight-11.11.1.min.js"
+# about 5.7 MB, so a page inlines it only when its markdown holds a mermaid fence
+MERMAID = ASSETS / "mermaid-12.4.1.min.js"
+MERMAID_FENCE = re.compile(r"^(?:[ \t]*(?:>|[-+*][ \t]|\d+[.)][ \t]))*[ \t]*(`{3,}|~{3,})[ \t]*mermaid(?=\s|$)", re.M)
 TEMPLATE = ASSETS / "page.html"
 RENDER_TEMPLATE = ASSETS / "render.html"
 STYLESHEET = ASSETS / "webrev.css"
@@ -164,8 +167,11 @@ def page_style() -> str:
 
 
 def fill_template(template: Path, title: str, style: str, data: object) -> str:
-    libs = {}
-    for name, path in (("MARKDOWN_IT", MARKDOWN_IT), ("HIGHLIGHT", HIGHLIGHT), ("SHARED", SHARED)):
+    libs = {"MERMAID": ""}
+    sources = [("MARKDOWN_IT", MARKDOWN_IT), ("HIGHLIGHT", HIGHLIGHT), ("SHARED", SHARED)]
+    if getattr(data, "kind", "") == "markdown" and MERMAID_FENCE.search(getattr(data, "source", "")):
+        sources.append(("MERMAID", MERMAID))
+    for name, path in sources:
         libs[name] = path.read_text(encoding="utf-8")
         if "</script" in libs[name].lower():
             raise ValueError(f"{path} contains </script and cannot be inlined")

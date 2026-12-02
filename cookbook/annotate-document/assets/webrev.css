@@ -280,3 +280,8 @@ tr.slot > td { border: 0 !important; padding: 0 !important; }
 [data-style="terminal"] .toc-list { padding: 0; }
 [data-style="terminal"] .toc-item { padding: 2px 1ch; }
 [data-style="terminal"] .toc-item .ln { font: inherit; }
+
+.diagram { overflow-x: auto; padding: 0.5em 0; text-align: center; }
+.diagram svg { max-width: 100%; height: auto; }
+#doc pre.diagram-src { text-align: left; white-space: pre-wrap; color: var(--muted); margin: 0; }
+.diagram-error { text-align: left; white-space: pre-wrap; color: var(--code); font-size: 0.9em; }

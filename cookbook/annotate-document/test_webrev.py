@@ -61,6 +61,24 @@ class TestPage(unittest.TestCase):
         self.assertIn("markdown-it 14.1.0", page)
         self.assertIn("Highlight.js v11.11.1", page)
 
+    def test_build_page_inlines_mermaid_only_for_a_diagram(self) -> None:
+        lib = 'globalThis["mermaid"]'
+        for src in ("```mermaid\nflowchart LR\n  a --> b\n```\n", "text\n\n   ~~~ mermaid\ngraph TD\n~~~\n",
+                    "> ```mermaid\n> graph TD\n> ```\n", "- ```mermaid\n  graph TD\n  ```\n",
+                    "1. ```mermaid\n   graph TD\n   ```\n", "```mermaid {x}\ngraph TD\n```\n",
+                    "- - ```mermaid\n    graph TD\n    ```\n", "- > ```mermaid\n  > graph TD\n  > ```\n",
+                    "> - > ```mermaid\n>   > graph TD\n>   > ```\n", "1. - ```mermaid\n     graph TD\n     ```\n",
+                    "```mermaid\u00a0x\ngraph TD\n```\n"):
+            page = webrev.build_page(PageData("a.md", "markdown", src, "n1"))
+            self.assertIn(lib, page, src)
+            self.assertNotIn("__WEBREV_", page)
+        for kind, src in (("markdown", "```python\nmermaid = 1\n```\n"), ("markdown", "say ```mermaid inline\n"),
+                          ("markdown", "```mermaid-js\ngraph TD\n```\n"),
+                          ("text", "```mermaid\ngraph TD\n```\n")):
+            page = webrev.build_page(PageData("a.md", kind, src, "n1"))
+            self.assertNotIn(lib, page, src)
+            self.assertNotIn("/*__WEBREV_MERMAID__*/", page)
+
     def test_build_page_inlines_styles_and_shared_script(self) -> None:
         page = webrev.build_page(PageData("a.md", "markdown", "x", "n1"))
         self.assertEqual(page.count(webrev.STYLESHEET.read_text(encoding="utf-8")), 1)

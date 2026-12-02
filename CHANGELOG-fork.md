@@ -20,6 +20,11 @@ publishes an empty body with only a warning on stderr.
 
 ## Unreleased
 
+### Added
+
+- The `annotate-document` (webrev) recipe draws a `mermaid` code block as a diagram in the theme's colors.
+  A note on the diagram carries its source lines.
+
 ### Removed
 
 - Remote attach over mosh is gone: every remote session attaches over ssh. `zmx attach` no longer takes

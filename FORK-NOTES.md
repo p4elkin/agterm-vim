@@ -122,6 +122,8 @@ Read `patches/ghostty/README.md` before touching either; when the pin moves, `gi
 
 **Control API and tooling**
 
+- **Diagrams in webrev** — `annotate-document` draws a `mermaid` fence as a diagram, inlining Mermaid only when
+  one is present; an unparsable one shows source and error. Detail in `cookbook/annotate-document/README.md`.
 - `tree` reports `appSessionRecency` beside `sessionRecency`: the sessions last visited in any open window,
   each with its window, for a recent-session picker that reaches across windows. The list lives in the
   fork-only `AppSessionRecency.swift` and `WindowLibrary+SessionRecency.swift`; no file joins the

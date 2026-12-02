@@ -31,6 +31,7 @@
 <script type="application/json" id="doc-data">__WEBREV_DATA__</script>
 <script>/*__WEBREV_MARKDOWN_IT__*/</script>
 <script>/*__WEBREV_HIGHLIGHT__*/</script>
+<script>/*__WEBREV_MERMAID__*/</script>
 <script>
 (() => {
 /*__WEBREV_SHARED__*/
@@ -76,6 +77,44 @@
     return '<pre class="code"' + (lang ? ' data-lang="' + esc(lang) + '"' : '') + '>' + rows.join('') + '</pre>';
   };
 
+  // a diagram is one block over its source lines; the svg arrives later and the ResizeObserver re-lays it out
+  const diagrams = [];
+  const diagramHTML = (content, firstLine) => {
+    const lastLine = firstLine + Math.max(content.replace(/\n$/, '').split('\n').length, 1) - 1;
+    diagrams.push(content);
+    return '<div class="diagram" data-d="' + (diagrams.length - 1) + '" data-ls="' + firstLine + '" data-le="' + lastLine + '">' +
+      '<pre class="diagram-src">' + esc(content) + '</pre></div>';
+  };
+  // mermaid's theme math wants plain colors; a canvas turns any css color (color-mix included) into one
+  const plainColor = (css) => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.fillStyle = '#000';
+    ctx.fillStyle = css;
+    return ctx.fillStyle;
+  };
+  const renderDiagrams = async () => {
+    const els = Array.from(contentEl.querySelectorAll('.diagram'));
+    if (!els.length || !window.mermaid) return;
+    const cs = getComputedStyle(document.body);
+    const bg = plainColor(cs.backgroundColor);
+    const fg = plainColor(cs.color);
+    const rgb = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(bg);
+    const dark = rgb ? (0.299 * parseInt(rgb[1], 16) + 0.587 * parseInt(rgb[2], 16) + 0.114 * parseInt(rgb[3], 16)) < 128 : false;
+    // strict keeps labels as text: the page holds the agterm bridge, so diagram markup must never become live
+    mermaid.initialize({startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: 'base', fontFamily: cs.fontFamily,
+      themeVariables: {darkMode: dark, background: bg, primaryColor: bg, primaryTextColor: fg, primaryBorderColor: fg,
+        lineColor: fg, textColor: fg, secondaryColor: bg, tertiaryColor: bg, fontFamily: cs.fontFamily}});
+    for (const el of els) {
+      try {
+        const {svg} = await mermaid.render('webrev-diagram-' + el.dataset.d, diagrams[Number(el.dataset.d)]);
+        el.innerHTML = svg;
+      } catch (err) {
+        el.insertAdjacentHTML('afterbegin', '<div class="diagram-error">diagram at line ' + el.dataset.ls + ' not rendered: ' +
+          esc(String(err && err.message || err)) + '</div>');
+      }
+    }
+  };
+
   const renderMarkdown = () => {
     // raw html is off: the page can run agterm commands, so document markup must never become live
     const md = window.markdownit({html: false, linkify: true});
@@ -109,12 +148,16 @@
     r.paragraph_open = (tk, i, opts, env, self) =>
       tk[i].hidden ? '<span class="tp"' + self.renderAttrs(tk[i]) + '>' : self.renderToken(tk, i, opts);
     r.paragraph_close = (tk, i, opts, env, self) => (tk[i].hidden ? '</span>' : self.renderToken(tk, i, opts));
-    r.fence = (tk, i) => codeHTML(tk[i].content, tk[i].map[0] + 2, tk[i].info.trim().split(/\s+/)[0]);
+    r.fence = (tk, i) => {
+      const lang = tk[i].info.trim().split(/\s+/)[0];
+      return lang === 'mermaid' && window.mermaid ? diagramHTML(tk[i].content, tk[i].map[0] + 2) : codeHTML(tk[i].content, tk[i].map[0] + 2, lang);
+    };
     r.code_block = (tk, i) => codeHTML(tk[i].content, tk[i].map[0] + 1, '');
     return front + md.renderer.render(tokens, md.options, {});
   };
 
   contentEl.innerHTML = data.kind === 'markdown' ? renderMarkdown() : codeHTML(data.source, 1, '');
+  renderDiagrams().catch(showError);
 
   const keyOf = (el) => el.dataset.ls + '-' + el.dataset.le;
   const blocks = Array.from(contentEl.querySelectorAll('[data-ls]'));
