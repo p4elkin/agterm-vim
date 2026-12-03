@@ -98,6 +98,11 @@ final class HeadlessForwarder {
         for (id, entry) in pending where entry.session == session { finish(id, with: .answered(Self.left)) }
     }
 
+    /// A served page whose result this origin answers itself; its id is trimmed like any ended one.
+    func markEnded(page id: String) {
+        pages[id]?.ended = true
+    }
+
     /// The session ended: nothing can poll its picks or pages any more.
     func forget(session: UUID) {
         picks = picks.filter { $0.value.session != session }

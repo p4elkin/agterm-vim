@@ -47,6 +47,7 @@ public final class HeadlessActions: ControlActions {
         }
         if request.cmd == .sessionOverlayResult, let page = request.args?.page,
            let value = headless.pages.submittedValue(page: page) {
+            headless.forwarder.markEnded(page: page)
             return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
                                                                                                        value: value)))
         }
