@@ -45,6 +45,12 @@ public final class HeadlessActions: ControlActions {
         if request.cmd == .sessionOverlayOpen, request.args?.rebased != true, let html = request.args?.html {
             return await openServedPage(request, html: html, session: session?.id)
         }
+        if request.cmd == .sessionOverlayResult, let page = request.args?.page,
+           let value = headless.pages.submittedValue(page: page) {
+            headless.forwarder.markEnded(page: page)
+            return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
+                                                                                                       value: value)))
+        }
         switch ForwardPolicy.route(request, holdsJob: session?.remoteOverlays.slot(pane) != nil) {
         case .forwarded: return await headless.forwarder.forward(request, session: session?.id)
         case .refused(let reason):
@@ -70,6 +76,7 @@ public final class HeadlessActions: ControlActions {
             sent.args?.url = url
             let response = await headless.forwarder.forward(sent, session: session)
             if !response.ok { headless.pages.forget(token: token) }
+            if let page = response.result?.pageID { headless.pages.bind(token: token, page: page) }
             return response
         }
     }

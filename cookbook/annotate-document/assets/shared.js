@@ -312,6 +312,27 @@ const refuseSubmit = (open) => {
   const choice = first.querySelector('input');
   if (choice) choice.focus({preventScroll: true}); else openerOf.get(open[0].id)();
 };
+// a page a headless origin serves is a URL page on the Mac, which has no bridge: it posts its value to its own token
+// there, then closes itself, which ends a --js page's overlay as dismissed
+const bridged = () => typeof agterm !== 'undefined';
+const endPage = (action, value) => {
+  if (bridged()) {
+    return action === 'submit' ? agterm.request('session.overlay.submit', {args: {value}})
+      : agterm.request('session.overlay.close', {});
+  }
+  if (action !== 'submit') return Promise.resolve();
+  const token = location.pathname.split('/')[1];
+  return fetch('/' + token + '/.agterm/submit', {method: 'POST', body: value}).then((res) => {
+    // 409: an earlier submit was already recorded
+    if (res.status !== 204 && res.status !== 409) throw new Error('submit failed: ' + res.status + ' ' + res.statusText);
+  });
+};
+// WebKit refuses a script close once the page has history (an anchor click adds some); say so rather than sit there
+const closeUnbridged = (done) => {
+  if (bridged()) return;
+  window.close();
+  setTimeout(() => showError(done + ' Close the page with ⌘W.'), 500);
+};
 // the rendered page disables Submit until its saved notes and cards are in, or an early press would submit without them
 const submit = () => {
   if (submitBtn.disabled) return;
@@ -319,7 +340,7 @@ const submit = () => {
   const open = unanswered();
   if (open.length) { refuseSubmit(open); return; }
   const value = agentNotes.length ? result() : output();
-  agterm.request('session.overlay.submit', {args: {value}}).then(clearSaved).catch(showError);
+  endPage('submit', value).then(clearSaved).then(() => closeUnbridged('Submitted.')).catch(showError);
 };
 // ⌘↵ also saves a note, so with saved notes or answers the chord needs a second press within 3s;
 // a click, q, or ⌘↵ with none saved, submits at once
@@ -361,7 +382,7 @@ const cancel = () => {
     return;
   }
   clearSaved();
-  agterm.request('session.overlay.close', {}).catch(showError);
+  endPage('close').then(() => closeUnbridged('Cancelled.')).catch(showError);
 };
 
 // one popup serves the heading list, the note list and the inbox; a source supplies {label, text, level, go} items,

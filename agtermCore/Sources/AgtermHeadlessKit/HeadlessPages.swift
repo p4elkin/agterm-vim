@@ -8,8 +8,19 @@ import Glibc
 
 /// The `--html` pages this origin serves to a presenting Mac, each folder under its own random token. The page
 /// server's threads read it, so every access takes the lock.
+///
+/// The Mac shows a served page as a `--url` page, which gets no `agterm` bridge, so the page posts its value to its
+/// own token instead (`PageServer`) and then closes itself. The value answers that page's result on this origin and
+/// is kept by page id, past its token and its session, because the result is read after both may be gone.
 public final class HeadlessPages: @unchecked Sendable {
     public static let limit = 64
+
+    public enum Submission: Equatable, Sendable {
+        case recorded
+        /// No such token, or the Mac has not answered its open yet.
+        case unknownPage
+        case alreadySubmitted
+    }
 
     public enum Publication: Equatable, Sendable {
         /// `path` is the file under the served root, `/`-separated and not encoded.
@@ -21,10 +32,14 @@ public final class HeadlessPages: @unchecked Sendable {
         let root: String
         let session: UUID
         let order: Int
+        var page: String?
+        var submitted = false
     }
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    private var submissions: [String: String] = [:]
+    private var submissionOrder: [String] = []
     private var published = 0
     private let home: String
 
@@ -45,7 +60,10 @@ public final class HeadlessPages: @unchecked Sendable {
         let token = UUID().uuidString.lowercased()
         lock.lock()
         defer { lock.unlock() }
-        if entries.count >= Self.limit, let oldest = entries.min(by: { $0.value.order < $1.value.order }) {
+        // a submitted page has closed itself or is closing, so it goes before one still waiting for its answer
+        if entries.count >= Self.limit,
+           let oldest = entries.filter(\.value.submitted).min(by: { $0.value.order < $1.value.order })
+            ?? entries.min(by: { $0.value.order < $1.value.order }) {
             entries[oldest.key] = nil
         }
         published += 1
@@ -67,6 +85,33 @@ public final class HeadlessPages: @unchecked Sendable {
         guard let root, let real = Self.realPath(root + "/" + path), Self.isRegularFile(real),
               Self.relative(real, under: root) != nil else { return nil }
         return real
+    }
+
+    /// Records the page id the Mac gave the open that published `token`.
+    public func bind(token: String, page: String) {
+        lock.lock()
+        entries[token]?.page = page
+        lock.unlock()
+    }
+
+    /// Records the value the page published under `token` submitted. Only the first submit counts.
+    public func submit(token: String, value: String) -> Submission {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[token], let page = entry.page else { return .unknownPage }
+        guard !entry.submitted, submissions[page] == nil else { return .alreadySubmitted }
+        entries[token]?.submitted = true
+        submissions[page] = value
+        submissionOrder.append(page)
+        if submissionOrder.count > Self.limit { submissions[submissionOrder.removeFirst()] = nil }
+        return .recorded
+    }
+
+    /// The value a page submitted here, nil when it did not.
+    public func submittedValue(page: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return submissions[page]
     }
 
     public func forget(token: String) {

@@ -5,12 +5,14 @@ import Darwin
 import Glibc
 #endif
 
-/// A minimal HTTP/1.1 file server for `HeadlessPages`: GET and HEAD, one connection per request. It binds the page
-/// host's own address, so on a Tailscale name it listens on the tailnet only. Threads are dedicated, never the
+/// A minimal HTTP/1.1 file server for `HeadlessPages`: GET and HEAD, plus the POST a page submits with (`post`),
+/// one connection per request. It binds the page host's own address, so on a Tailscale name it listens on the tailnet only. Threads are dedicated, never the
 /// global pool, as everywhere in this kit.
 public final class PageServer: @unchecked Sendable {
     static let headLimit = 16 * 1024
     static let fileLimit = 64 * 1024 * 1024
+    /// For the whole request: the per-read timeout alone lets a peer that trickles bytes hold a thread for hours.
+    static let requestDeadline: TimeInterval = 30
 
     private let pages: HeadlessPages
     private let host: String
@@ -84,24 +86,63 @@ public final class PageServer: @unchecked Sendable {
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         #endif
-        let response = Self.response(to: Self.readHead(fd), pages: pages)
-        Self.sendAll(fd, response)
+        Self.sendAll(fd, Self.respond(fd, pages: pages))
     }
 
     struct Failure: Error { let message: String }
 
-    static func response(to head: Data?, pages: HeadlessPages) -> Data {
-        guard let head, let text = String(data: head, encoding: .utf8),
-              let line = text.split(separator: "\r\n", maxSplits: 1, omittingEmptySubsequences: false).first else {
-            return status(400, "Bad Request")
+    /// Reads one request, its body included for a POST, and answers it.
+    static func respond(_ fd: Int32, pages: HeadlessPages) -> Data {
+        let deadline = Date(timeIntervalSinceNow: requestDeadline)
+        guard let (head, rest) = readHead(fd, deadline: deadline) else { return status(400, "Bad Request") }
+        guard let request = Request(head), let length = request.contentLength else { return status(400, "Bad Request") }
+        // no chunked decoding here, and a length beside it could smuggle a second request
+        guard !request.transferEncoded else { return status(411, "Length Required") }
+        guard request.method == "POST" else { return response(to: request, body: Data(), pages: pages) }
+        guard length <= bodyLimit else { return status(413, "Content Too Large") }
+        guard let body = readBody(fd, have: rest, length: length, deadline: deadline) else { return status(400, "Bad Request") }
+        return response(to: request, body: body, pages: pages)
+    }
+
+    struct Request {
+        let method: String
+        let path: String
+        /// 0 when absent, nil when malformed.
+        let contentLength: Int?
+        let transferEncoded: Bool
+
+        init?(_ head: Data) {
+            guard let text = String(data: head, encoding: .utf8) else { return nil }
+            let lines = text.components(separatedBy: "\r\n")
+            let words = (lines.first ?? "").split(separator: " ")
+            guard words.count == 3, words[1].hasPrefix("/"), words[2].hasPrefix("HTTP/1.") else { return nil }
+            method = String(words[0])
+            path = String(words[1])
+            let fields = lines.dropFirst().compactMap { line -> (String, String)? in
+                let parts = line.split(separator: ":", maxSplits: 1)
+                guard parts.count == 2 else { return nil }
+                return (parts[0].lowercased(), parts[1].trimmingCharacters(in: .whitespaces))
+            }
+            if let length = fields.first(where: { $0.0 == "content-length" }) {
+                contentLength = Int(length.1).flatMap { $0 >= 0 ? $0 : nil }
+            } else {
+                contentLength = 0
+            }
+            transferEncoded = fields.contains { $0.0 == "transfer-encoding" }
         }
-        let words = line.split(separator: " ")
-        guard words.count == 3, words[1].hasPrefix("/"), words[2].hasPrefix("HTTP/1.") else {
-            return status(400, "Bad Request")
+    }
+
+    /// What a served page posts its result to under its token, the result as the body.
+    static let submitEndpoint = "/.agterm/submit"
+    static let bodyLimit = 4 * 1024 * 1024
+
+    static func response(to request: Request, body: Data, pages: HeadlessPages) -> Data {
+        let method = request.method
+        if method == "POST" { return post(request.path, body: body, pages: pages) }
+        guard method == "GET" || method == "HEAD" else {
+            return status(405, "Method Not Allowed", extra: "Allow: GET, HEAD, POST\r\n")
         }
-        let method = String(words[0])
-        guard method == "GET" || method == "HEAD" else { return status(405, "Method Not Allowed", extra: "Allow: GET, HEAD\r\n") }
-        guard let file = pages.file(forPath: String(words[1])),
+        guard let file = pages.file(forPath: request.path),
               let size = (try? FileManager.default.attributesOfItem(atPath: file))?[.size] as? Int, size <= fileLimit,
               let body = try? Data(contentsOf: URL(fileURLWithPath: file)) else {
             return status(404, "Not Found")
@@ -110,6 +151,19 @@ public final class PageServer: @unchecked Sendable {
             + commonHeaders + "\r\n").utf8)
         if method == "GET" { out.append(body) }
         return out
+    }
+
+    /// `/<token>/.agterm/submit`; any other POST is not found.
+    static func post(_ path: String, body: Data, pages: HeadlessPages) -> Data {
+        let parts = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].isEmpty, let slash = parts[1].firstIndex(of: "/"),
+              parts[1][slash...] == submitEndpoint else { return status(404, "Not Found") }
+        guard let value = String(data: body, encoding: .utf8) else { return status(400, "Bad Request") }
+        switch pages.submit(token: String(parts[1][..<slash]), value: value) {
+        case .recorded: return Data(("HTTP/1.1 204 No Content\r\n" + commonHeaders + "\r\n").utf8)
+        case .unknownPage: return status(404, "Not Found")
+        case .alreadySubmitted: return status(409, "Conflict")
+        }
     }
 
     private static let commonHeaders = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
@@ -141,19 +195,36 @@ public final class PageServer: @unchecked Sendable {
         }
     }
 
-    /// The request head up to the blank line, nil past `headLimit`, on a timeout, or when the peer closes first.
-    static func readHead(_ fd: Int32) -> Data? {
+    /// The request head up to the blank line and what was read past it, nil past `headLimit`, on a timeout, or
+    /// when the peer closes first.
+    static func readHead(_ fd: Int32, deadline: Date) -> (Data, Data)? {
         var head = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         let end = Data("\r\n\r\n".utf8)
-        while head.count <= headLimit {
+        while head.count <= headLimit, Date() < deadline {
             let count = read(fd, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             guard count > 0 else { return nil }
             head.append(contentsOf: buffer[0..<count])
-            if let range = head.range(of: end) { return head.subdata(in: head.startIndex..<range.lowerBound) }
+            if let range = head.range(of: end) {
+                return (head.subdata(in: head.startIndex..<range.lowerBound), head.subdata(in: range.upperBound..<head.endIndex))
+            }
         }
         return nil
+    }
+
+    /// The body of `length` bytes, starting with what the head read already held; nil on a timeout or an early close.
+    static func readBody(_ fd: Int32, have: Data, length: Int, deadline: Date) -> Data? {
+        var body = have.prefix(length)
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while body.count < length {
+            guard Date() < deadline else { return nil }
+            let count = read(fd, &buffer, min(buffer.count, length - body.count))
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return nil }
+            body.append(contentsOf: buffer[0..<count])
+        }
+        return Data(body)
     }
 
     static func sendAll(_ fd: Int32, _ data: Data) {
