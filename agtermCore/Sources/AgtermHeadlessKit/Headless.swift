@@ -55,20 +55,6 @@ public final class Headless {
         attachAskPresentation()
         attachSeenPresentation()
         attachRenamePresentation()
-        pages.onEnded = { [weak self] binding in
-            Task { @MainActor in await self?.closeEndedPage(binding) }
-        }
-    }
-
-    /// A served page that ended itself here is still up on the Mac. It is closed by its pane, the one address
-    /// a `--url` page has there, so only after the Mac confirms that page is still the one pending.
-    func closeEndedPage(_ binding: HeadlessPages.Binding) async {
-        let target = binding.session.uuidString
-        let check = await forwarder.forward(ControlRequest(cmd: .sessionOverlayResult, target: target,
-                                                           args: ControlArgs(page: binding.page)), session: binding.session)
-        guard check.result?.pageOutcome?.outcome == .pending else { return }
-        _ = await forwarder.forward(ControlRequest(cmd: .sessionOverlayClose, target: target, args: ControlArgs(pane: binding.pane)),
-                                    session: binding.session)
     }
 
     /// A viewer that sends `status.clear` sends `seen` on every pane focus too, so only an older one's `seen` also

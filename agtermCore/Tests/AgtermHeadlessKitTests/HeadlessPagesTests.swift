@@ -60,13 +60,6 @@ struct HeadlessPagesTests {
         return token
     }
 
-    final class Ended: @unchecked Sendable {
-        private let lock = NSLock()
-        private var items: [HeadlessPages.Binding] = []
-        func append(_ item: HeadlessPages.Binding) { lock.lock(); items.append(item); lock.unlock() }
-        var all: [HeadlessPages.Binding] { lock.lock(); defer { lock.unlock() }; return items }
-    }
-
     struct Failure: Error { let publication: HeadlessPages.Publication; init(_ p: HeadlessPages.Publication) { publication = p } }
 
     // MARK: The page table
@@ -171,76 +164,100 @@ struct HeadlessPagesTests {
         #expect(try fetch(server.port, "nonsense\r\n\r\n").hasPrefix("HTTP/1.1 400 Bad Request\r\n"))
     }
 
-    @Test func aSubmitRecordsTheValueOnceAndEndsThePage() throws {
+    @Test func aSubmitIsRecordedOnceForABoundPage() throws {
         let folder = try Folder()
         let pages = HeadlessPages()
-        let ended = Ended()
-        pages.onEnded = { ended.append($0) }
-        let session = UUID()
-        let token = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: session))
-        let pane = HeadlessPages.Binding(page: "page-1", pane: "left", session: session)
+        let token = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
 
-        #expect(pages.end(token: token, submitting: "early") == .unknownPage)
-        pages.bind(token: token, page: "page-1", pane: "left")
-        #expect(pages.end(token: token, submitting: "notes\n") == .ended)
-        #expect(pages.end(token: token, submitting: "again") == .alreadyEnded)
-        #expect(pages.end(token: token, submitting: nil) == .alreadyEnded)
+        #expect(pages.submit(token: token, value: "early") == .unknownPage)
+        pages.bind(token: token, page: "page-1")
+        #expect(pages.submit(token: token, value: "notes\n") == .recorded)
+        #expect(pages.submit(token: token, value: "again") == .alreadySubmitted)
         #expect(pages.submittedValue(page: "page-1") == "notes\n")
         #expect(pages.submittedValue(page: "page-2") == nil)
-        #expect(ended.all == [pane])
+        #expect(pages.submit(token: "nope", value: "x") == .unknownPage)
     }
 
-    @Test func aCloseEndsThePageWithNoValue() throws {
+    @Test func aSubmitOutlivesItsSessionAndItsToken() throws {
         let folder = try Folder()
         let pages = HeadlessPages()
-        let ended = Ended()
-        pages.onEnded = { ended.append($0) }
         let session = UUID()
         let token = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: session))
-        pages.bind(token: token, page: "page-1", pane: nil)
+        pages.bind(token: token, page: "page-1")
+        #expect(pages.submit(token: token, value: "notes") == .recorded)
 
-        #expect(pages.end(token: token, submitting: nil) == .ended)
-        #expect(pages.submittedValue(page: "page-1") == nil)
-        #expect(pages.end(token: token, submitting: "late") == .alreadyEnded)
-        #expect(ended.all == [HeadlessPages.Binding(page: "page-1", pane: nil, session: session)])
-        #expect(pages.end(token: "nope", submitting: "x") == .unknownPage)
+        pages.forget(session: session)
+        for _ in 0..<HeadlessPages.limit { _ = pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()) }
+
+        #expect(pages.file(forPath: "/\(token)/report.html") == nil)
+        #expect(pages.submittedValue(page: "page-1") == "notes")
     }
 
-    @Test func theServerTakesASubmitAndACloseForAPublishedPage() throws {
+    @Test func theLimitDropsASubmittedPageBeforeAnOpenOne() throws {
         let folder = try Folder()
         let pages = HeadlessPages()
-        let ended = Ended()
-        pages.onEnded = { ended.append($0) }
+        let waiting = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let submitted = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: submitted, page: "page-1")
+        #expect(pages.submit(token: submitted, value: "notes") == .recorded)
+        for _ in 2..<HeadlessPages.limit { _ = pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()) }
+
+        _ = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+
+        #expect(pages.count == HeadlessPages.limit)
+        #expect(pages.file(forPath: "/\(waiting)/report.html") != nil)
+        #expect(pages.file(forPath: "/\(submitted)/report.html") == nil)
+    }
+
+    @Test func theServerTakesASubmitForAPublishedPage() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
         let server = PageServer(pages: pages, host: "127.0.0.1", port: 0)
         defer { server.stop() }
         let first = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
         let second = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
-        pages.bind(token: first, page: "page-1", pane: "left")
-        pages.bind(token: second, page: "page-2", pane: nil)
+        pages.bind(token: first, page: "page-1")
+        pages.bind(token: second, page: "page-2")
         #expect(server.ensureListening() == nil)
         let body = "{\"notes\": [\"ü\"]}"
 
         let submit = try fetch(server.port, "POST /\(first)/.agterm/submit HTTP/1.1\r\nContent-Type: text/plain\r\n"
             + "Content-Length: \(body.utf8.count)\r\n\r\n\(body)")
         let again = try fetch(server.port, "POST /\(first)/.agterm/submit HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
-        let close = try fetch(server.port, "POST /\(second)/.agterm/close HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
 
         #expect(submit.hasPrefix("HTTP/1.1 204 No Content\r\n"))
         #expect(again.hasPrefix("HTTP/1.1 409 Conflict\r\n"))
-        #expect(close.hasPrefix("HTTP/1.1 204 No Content\r\n"))
         #expect(pages.submittedValue(page: "page-1") == body)
-        #expect(ended.all.map(\.page) == ["page-1", "page-2"])
         let unknown = UUID().uuidString.lowercased()
         #expect(try fetch(server.port, "POST /\(unknown)/.agterm/submit HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
             .hasPrefix("HTTP/1.1 404 Not Found\r\n"))
-        #expect(try fetch(server.port, "POST /\(first)/.agterm/other HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+        #expect(try fetch(server.port, "POST /\(second)/.agterm/close HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
             .hasPrefix("HTTP/1.1 404 Not Found\r\n"))
-        #expect(try fetch(server.port, "POST /\(first)/.agterm/submit HTTP/1.1\r\n\r\n")
-            .hasPrefix("HTTP/1.1 411 Length Required\r\n"))
-        #expect(try fetch(server.port, "POST /\(first)/.agterm/submit HTTP/1.1\r\nContent-Length: \(PageServer.bodyLimit + 1)\r\n\r\n")
+        #expect(try fetch(server.port, "POST /\(second)/.agterm/submit HTTP/1.1\r\nContent-Length: \(PageServer.bodyLimit + 1)\r\n\r\n")
             .hasPrefix("HTTP/1.1 413 Content Too Large\r\n"))
-        #expect(try fetch(server.port, "PUT /\(first)/.agterm/submit HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+        #expect(try fetch(server.port, "PUT /\(second)/.agterm/submit HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
             .hasPrefix("HTTP/1.1 405 Method Not Allowed\r\n"))
+        #expect(pages.submittedValue(page: "page-2") == nil)
+    }
+
+    @Test func aPostWithoutALengthHasAnEmptyBodyAndATransferEncodingIsRefused() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let server = PageServer(pages: pages, host: "127.0.0.1", port: 0)
+        defer { server.stop() }
+        let chunked = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let bare = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: chunked, page: "page-1")
+        pages.bind(token: bare, page: "page-2")
+        #expect(server.ensureListening() == nil)
+
+        let refused = try fetch(server.port, "POST /\(chunked)/.agterm/submit HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")
+        let empty = try fetch(server.port, "POST /\(bare)/.agterm/submit HTTP/1.1\r\n\r\n")
+
+        #expect(refused.hasPrefix("HTTP/1.1 411 Length Required\r\n"))
+        #expect(pages.submittedValue(page: "page-1") == nil)
+        #expect(empty.hasPrefix("HTTP/1.1 204 No Content\r\n"))
+        #expect(pages.submittedValue(page: "page-2") == "")
     }
 
     @Test func aHostThatDoesNotResolveIsReportedAndRetried() {
@@ -289,42 +306,7 @@ struct HeadlessPagesTests {
         #expect(try fetch(port, "GET \(path) HTTP/1.1\r\n\r\n").hasSuffix("<html>report</html>"))
     }
 
-    @Test func aSubmittedServedPageAnswersItsResultHereAndIsClosedOnTheMac() async throws {
-        let folder = try Folder()
-        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
-        defer { fixture.cleanUp() }
-        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
-        let target = fixture.session.id.uuidString
-        let open = Task { await fixture.actions.respond(to: HeadlessRequests.request(.sessionOverlayOpen, target: target) {
-            $0.html = folder.path + "/report.html"; $0.pane = "left"
-        }) }
-        for _ in 0..<200 where presenter.forwards.isEmpty { await Task.yield() }
-        let url = try #require(presenter.forwards.first?.request.args?.url)
-        var opened = ControlResult(id: target)
-        opened.pageID = "page-1"
-        presenter.reply(ControlResponse(ok: true, result: opened))
-        #expect(await open.value.ok)
-        let token = String(url.split(separator: "/")[2])
-
-        #expect(fixture.headless.pages.end(token: token, submitting: "notes") == .ended)
-        for _ in 0..<200 where presenter.forwards.count < 2 { await Task.yield() }
-        let check = try #require(presenter.forwards.dropFirst().first?.request)
-        #expect(check.cmd == .sessionOverlayResult)
-        #expect(check.args?.page == "page-1")
-        presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: "page-1", outcome: .pending))), to: 1)
-        for _ in 0..<200 where presenter.forwards.count < 3 { await Task.yield() }
-        let close = try #require(presenter.forwards.dropFirst(2).first?.request)
-        #expect(close.cmd == .sessionOverlayClose)
-        #expect(close.target == target)
-        #expect(close.args?.pane == "left")
-        presenter.reply(ControlResponse(ok: true, result: ControlResult(id: target)), to: 2)
-
-        let result = await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: "page-1")))
-        #expect(result.result?.pageOutcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .submitted, value: "notes"))
-        #expect(presenter.forwards.count == 3)
-    }
-
-    @Test func aServedPageTheMacAlreadyEndedIsNotClosedAgain() async throws {
+    @Test func aSubmittedServedPageAnswersItsResultHereWithoutAForward() async throws {
         let folder = try Folder()
         let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
         defer { fixture.cleanUp() }
@@ -335,17 +317,18 @@ struct HeadlessPagesTests {
         }) }
         for _ in 0..<200 where presenter.forwards.isEmpty { await Task.yield() }
         let url = try #require(presenter.forwards.first?.request.args?.url)
+        let token = String(url.split(separator: "/")[2])
+        #expect(fixture.headless.pages.submit(token: token, value: "early") == .unknownPage)
         var opened = ControlResult(id: target)
         opened.pageID = "page-1"
         presenter.reply(ControlResponse(ok: true, result: opened))
-        _ = await open.value
+        #expect(await open.value.ok)
 
-        #expect(fixture.headless.pages.end(token: String(url.split(separator: "/")[2]), submitting: nil) == .ended)
-        for _ in 0..<200 where presenter.forwards.count < 2 { await Task.yield() }
-        presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed))), to: 1)
-        for _ in 0..<200 { await Task.yield() }
+        #expect(fixture.headless.pages.submit(token: token, value: "notes") == .recorded)
+        let result = await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: "page-1")))
 
-        #expect(presenter.forwards.count == 2)
+        #expect(result.result?.pageOutcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .submitted, value: "notes"))
+        #expect(presenter.forwards.count == 1)
     }
 
     @Test func aFailedForwardUnpublishesThePage() async throws {

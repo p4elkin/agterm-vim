@@ -25,7 +25,7 @@ publishes an empty body with only a warning on stderr.
 - The `annotate-document` (webrev) recipe draws a `mermaid` code block as a diagram in the theme's colors.
   A note on the diagram carries its source lines.
 - A webrev page opened from a headless Linux session now submits and cancels: the server records the answer
-  and closes the page on the Mac. Before, its Submit and Cancel buttons did nothing there.
+  and the page closes itself. Before, its Submit and Cancel buttons did nothing there.
 
 ### Removed
 

@@ -75,7 +75,7 @@ public final class HeadlessActions: ControlActions {
             sent.args?.url = url
             let response = await headless.forwarder.forward(sent, session: session)
             if !response.ok { headless.pages.forget(token: token) }
-            if let page = response.result?.pageID { headless.pages.bind(token: token, page: page, pane: request.args?.pane) }
+            if let page = response.result?.pageID { headless.pages.bind(token: token, page: page) }
             return response
         }
     }

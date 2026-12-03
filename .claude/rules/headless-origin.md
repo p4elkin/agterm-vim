@@ -79,12 +79,17 @@ publishes the file's folder (or `--cwd`) in `HeadlessPages` under a random token
 - No page host: refused as `an --html page needs AGTERM_HEADLESS_PAGE_HOST`. `install.sh` seeds it in
   `~/.config/agterm-headless/env`, the unit's `EnvironmentFile`, and never replaces a written value.
 - A served page is a `--url` page on the Mac: no theme defaults, no `--chromeless`, and no `agterm` bridge.
-- In place of the bridge's submit and close, the page posts to its own token: `POST /<token>/.agterm/submit` with the
-  value as its body (at most 4 MiB), or `/.agterm/close` (`PageServer.post`). The forwarded open's `pageID` is bound
-  to the token first; before that, or for an unknown token, the answer is 404, and a second ending 409.
-  A submit is kept in `HeadlessPages` and answers `overlay result --page` here before any forward.
-  `Headless.closeEndedPage` then closes it on the Mac by its pane, the only address a `--url` page has there,
-  and only while the Mac still answers that page `pending`. webrev's `shared.js` is the one client.
+- In place of the bridge's submit, the page posts to its own token: `POST /<token>/.agterm/submit` with the value as
+  its body (`PageServer.post`). The forwarded open's `pageID` is bound to the token first; before that, or for an
+  unknown token, the answer is 404, and a second submit 409.
+  The body is at most 4 MiB (413); no `Content-Length` is an empty body, any `Transfer-Encoding` is 411, and one
+  request has 30 s to arrive.
+- The page then closes itself with `window.close()`, which ends a `--js` page's overlay on the Mac as `dismissed`;
+  the origin never closes it, since a pane address can name another overlay after a swap or a presenter change.
+  Cancel is `window.close()` alone. webrev's `shared.js` is the one client, and it always opens with `--js`.
+- A submit is kept in `HeadlessPages` by page id, apart from the tokens: a closed session or an evicted token keeps
+  it, at most 64 with the oldest dropped. It answers `overlay result --page` here before any forward, so the
+  Mac's `dismissed` never reaches the caller. The token limit drops submitted pages before open ones.
 - The page is plain http, which ATS blocks for a Tailscale name or a `100.x` address: `NSAllowsLocalNetworking`
   covers only unqualified names, `.local` and private IP literals. `agterm/Info.plist` therefore exempts `ts.net`
   and its subdomains (`NSExceptionAllowsInsecureHTTPLoads`); a page host outside `ts.net` fails to load.
