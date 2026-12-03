@@ -8,8 +8,29 @@ import Glibc
 
 /// The `--html` pages this origin serves to a presenting Mac, each folder under its own random token. The page
 /// server's threads read it, so every access takes the lock.
+///
+/// The Mac shows a served page as a `--url` page, which gets no `agterm` bridge, so the page ends itself by
+/// posting to its own token instead (`PageServer`): a submit is recorded here and answers that page's result on
+/// this origin, and either ending calls `onEnded` to close the page on the Mac.
 public final class HeadlessPages: @unchecked Sendable {
     public static let limit = 64
+
+    /// The page a token's open produced on the Mac, and where it was opened.
+    public struct Binding: Equatable, Sendable {
+        public let page: String
+        public let pane: String?
+        public let session: UUID
+    }
+
+    public enum Ending: Equatable, Sendable {
+        case ended
+        /// No such token, or the Mac has not answered its open yet.
+        case unknownPage
+        case alreadyEnded
+    }
+
+    /// Called off the lock, on the caller's thread, once per page that ends here. Set before the server starts.
+    public var onEnded: (@Sendable (Binding) -> Void)?
 
     public enum Publication: Equatable, Sendable {
         /// `path` is the file under the served root, `/`-separated and not encoded.
@@ -21,6 +42,10 @@ public final class HeadlessPages: @unchecked Sendable {
         let root: String
         let session: UUID
         let order: Int
+        var page: String?
+        var pane: String?
+        var ended = false
+        var submitted: String?
     }
 
     private let lock = NSLock()
@@ -67,6 +92,41 @@ public final class HeadlessPages: @unchecked Sendable {
         guard let root, let real = Self.realPath(root + "/" + path), Self.isRegularFile(real),
               Self.relative(real, under: root) != nil else { return nil }
         return real
+    }
+
+    /// Records the page id the Mac gave the open that published `token`.
+    public func bind(token: String, page: String, pane: String?) {
+        lock.lock()
+        entries[token]?.page = page
+        entries[token]?.pane = pane
+        lock.unlock()
+    }
+
+    /// Ends the page published under `token`: a submit with its value, or a close with none. Only the first
+    /// ending counts.
+    public func end(token: String, submitting value: String?) -> Ending {
+        lock.lock()
+        guard let entry = entries[token], let page = entry.page else {
+            lock.unlock()
+            return .unknownPage
+        }
+        guard !entry.ended else {
+            lock.unlock()
+            return .alreadyEnded
+        }
+        entries[token]?.ended = true
+        entries[token]?.submitted = value
+        let callback = onEnded
+        lock.unlock()
+        callback?(Binding(page: page, pane: entry.pane, session: entry.session))
+        return .ended
+    }
+
+    /// The value a page submitted here, nil when it did not.
+    public func submittedValue(page: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.values.first { $0.page == page }?.submitted
     }
 
     public func forget(token: String) {
