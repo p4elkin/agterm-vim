@@ -1249,7 +1249,7 @@ The Interface tab: title-bar and sidebar controls, plus the quick terminal's siz
 <p>Status glyph colors and shapes, the blocked-session sound, and <strong>Status reset</strong>: when typing into a blocked or completed session clears its glyph (on the first key, on Enter, or never). Navigation settings choose whether attention navigation also stops on active sessions and whether it crosses windows, and an idle time after which agterm moves to a blocked session. <strong>Reset to defaults</strong> restores the colors, shapes, sound and status reset. See <a href="#status">Agent status</a>.</p>
 <h3 id="settings-key-mapping">Key Mapping</h3>
 <p>The folder holding <code>keymap.conf</code>, a list of parse errors, and a reload button (<a href="#keymap">Custom commands &amp; keys</a>).</p>
-<p><strong>Lock in agterm</strong> (off by default) picks one of the keyboard layouts enabled in macOS and holds it while any agterm window has the keyboard, including overlays, pickers, dialogs and rename fields. Switching layouts there is undone at once, and your earlier layout returns when you move to another app. A crash or force quit leaves the locked layout selected.</p>
+<p><strong>Layout in agterm</strong> (off by default) picks one of the keyboard layouts enabled in macOS and selects it when focus enters agterm, including overlays, pickers, dialogs and rename fields. Your earlier layout returns when you move to another app. <strong>Mode</strong> decides what happens when you switch layouts inside agterm: <em>Lock</em> (the default) undoes the switch at once; <em>Switch on focus</em> keeps it until you leave agterm, and the next return selects the chosen layout again. A crash or force quit leaves the current layout selected.</p>
 <figure>
 <img src="/assets/screenshot-keymap-editor.webp" alt="Keymap editor" width="1187" height="696" loading="lazy">
 <figcaption>
@@ -1275,7 +1275,7 @@ command &quot;Deploy&quot;               ./deploy.sh
 global-hotkey ctrl+opt+space
 # your own viewer for ⌘-clicked files
 open *.md  glow-page.sh &quot;$AGT_PATH&quot;</code></pre>
-<p><strong>Editing.</strong> File ▸ Edit Keymap… (also in the action palette) opens the file in a 95% overlay running <code>$VISUAL</code> or <code>$EDITOR</code> (vi if neither is set) and reloads it when the editor quits. Apply edits made elsewhere with File ▸ Reload Keymap or <code>agtermctl keymap reload</code>. A bad line never discards the rest: it shows in the diagnostics list in Settings ▸ Key Mapping while the good lines apply.</p>
+<p><strong>Editing.</strong> File ▸ Edit Keymap… (also in the action palette) opens the file in a 95% overlay running <code>$VISUAL</code> or <code>$EDITOR</code> (vi if neither is set) and reloads it when the editor quits. Apply edits made elsewhere with File ▸ Reload Keymap or <code>agtermctl keymap reload</code>. A bad line never discards the rest: it shows in the diagnostics list in Settings ▸ Key Mapping while the good lines apply. To catch it before that, <code>agtermctl keymap check FILE</code> checks a file without loading it, even with agterm not running: it prints each diagnostic, or <code>ok</code>, and exits 1 on any.</p>
 <h3 id="keymap-chords">Chords</h3>
 <ul>
 <li>A chord is modifier words (<code>ctrl</code>, <code>cmd</code>, <code>opt</code>, <code>shift</code>) joined by <code>+</code>, then a base key: a single character, <code>tab</code>, <code>space</code>, <code>return</code>, <code>delete</code>, <code>left</code>, <code>right</code>, <code>up</code>, <code>down</code>, or <code>f1</code> through <code>f20</code>.</li>
@@ -2487,7 +2487,7 @@ agtermctl session tint clear --target &quot;$AGTERM_SESSION_ID&quot;</code></pre
 </tr>
 <tr>
 <td>Claude Code</td>
-<td>five hooks: prompt and tool run → active, Stop → completed, permission request and permission prompt → blocked</td>
+<td>six hooks: prompt and tool run → active, Stop → completed, interrupt → idle, permission request and permission prompt → blocked</td>
 </tr>
 <tr>
 <td>Codex</td>
@@ -2523,6 +2523,7 @@ agtermctl session tint clear --target &quot;$AGTERM_SESSION_ID&quot;</code></pre
 <ul>
 <li>When Claude Code runs as a worker under another agent with a shell between them, as in a tool call, its hooks stay silent, so the status of the pane that started it is not overwritten.</li>
 <li>A background subagent or workflow keeps the row working. Its activity lights an idle row but never replaces the main agent's status. While Claude Code (2.1.145 or later) reports one, or a background shell, still running, Stop posts active instead of completed; completed comes from the Stop after the last one finishes, so a background server that never exits keeps the row active. To leave background shells out, for example long-running pollers, export <code>AGTERM_CLAUDE_IGNORE_SHELLS=1</code> in the shell that starts Claude Code; subagents and workflows still keep the session active.</li>
+<li>Interrupting a turn clears that pane's status, also when the interrupt does not come from a key you press in the pane, such as an Esc sent with <code>agtermctl session type</code>; the row still shows another pane's work or block. A queued prompt or a background task's result can start the next turn at once, so the row may read idle for a moment until that turn reports. This needs Claude Code 2.1.335 or later. Install adds the hook only when it finds Claude Code 2.1.101 or later on your PATH, because older versions ignore a whole settings file that names a hook they do not know. When it leaves the hook out, its result says so; run Install again after upgrading Claude Code. Claude Code 2.1.101 to 2.1.334 runs your other hooks and ignores this one until you upgrade, and 2.1.334 also prints a warning about it at every start.</li>
 <li>Two gaps remain: the main agent's activity can replace a subagent's permission prompt, and when the key that answers that prompt leaves the block in place, the row stays blocked until the main agent's next event.</li>
 <li>After upgrading, restart agterm and run the install again: a running older app ignores the subagent's <code>--if-idle</code> and applies the write.</li>
 </ul>

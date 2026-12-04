@@ -241,6 +241,19 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   `eventually` waits 120 s. Every case that expects a timeout or a window end sets its own short windows. The
   parked-session case takes a 600 s undo grace, so the 3 s default cannot finalize it mid-burst.
 
+### `ServerActionsRestartTests`: a stopped job is killed instead of resumed
+
+- **Symptom.** `aJobLeftStoppedByTheHangupIsResumedSoTheRestartNeedsNoKill` fails on the Linux core job: the reply
+  says the old program is still running, and the signals are `[SIGHUP, SIGKILL]` where `[SIGHUP, SIGCONT]` was
+  expected. The test ran 43 s.
+- **Runs.** Job 144148140599 (run 47076219703, PR #1160), on the first push.
+- **Cause, inferred from timing.** The resume pass runs on a global utility queue, and the harness gives the
+  restart's program wait 200 ms before it escalates to SIGKILL. The recorded signals show the escalation came
+  before SIGCONT; the queue delay itself was not measured. Delaying the pass 1 s gives the same failure locally.
+- **Fix.** The test sets its own 120 s program wait and lets the fake's SIGCONT and SIGKILL end the job, so a
+  missing resume still fails at that ceiling. The other resume waits added with it are 120 s ceilings on the server
+  and 60 s in the hosted Perl test.
+
 ### Linux core tests: apt cannot reach the Ubuntu archive
 
 - **Symptom.** The `Install jq, zsh, fish and tcsh` step exits 100 after `Could not connect to archive.ubuntu.com:80
@@ -422,6 +435,27 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Cause, demonstrated.** The probe declares `<title>W</title>` just before the inline script that sends the
   request, and the request can reach the held dispatcher before WebKit publishes the page title.
 - **Fix.** The test waits for `W` before releasing the reply; it then passed 80 of 80 alone.
+
+### `PickFocusGuardTests.testSearchClosePreservesLiveSidebarRenameAfterPendingTimeout`
+
+- **Symptom.** `XCTAssertFalse failed` on `renamePending` right after the rename starts.
+- **Runs.** Local only, one full `make test-app` on 2026-12-03; it passed alone.
+- **Cause, demonstrated.** The test spun the run loop 0.7 s for the 0.6 s rename-pending timer, so a main thread held
+  more than 100 ms left the flag set. A main-queue block sleeping 0.3 s from 0.5 s after the rename failed the old
+  wait.
+- **Fix.** The test waits up to 5 s for `renamePending` to clear; with the same block it passed.
+
+### `OpenCodeEnvironmentProbeTests.testTimeoutBoundsInteractiveShellStartup`
+
+- **Symptom.** `XCTAssertLessThan failed: ("4.208599925041199") is not less than ("2.0")`.
+- **Runs.** Local only, one full `make test-app` on 2026-12-03; the rerun passed, and the probe stages took under
+  0.4 s in 65 timed runs: 30 alone, 30 under load and 5 after the WebKit classes that precede it.
+- **Cause, demonstrated in part.** The test read `Date()` on the main actor around the probe, so any main-thread
+  pause counted against the probe's bound. The failing run's log has no main-thread line for about 4 s, then a burst
+  of `Could not signal service com.apple.WebKit.WebContent` lines; that a pause there caused the 4.2 s is an
+  inference, and what paused the hosted app is unknown.
+- **Fix.** The three probe timeout tests (both in this class and `ClaudeVersionProbeTests.testTimeoutKillsAHungCommand`)
+  measure inside a detached task with `ContinuousClock`, keeping the 2 s bound.
 
 ### Earlier hosted failures, already fixed on master
 

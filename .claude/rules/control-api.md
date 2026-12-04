@@ -45,8 +45,19 @@ paths:
   otherwise wait 600 s, holding the agent's step on a stalled socket. A re-run adds it to a Claude entry
   that matches the generated command byte for byte and has no `timeout`; a re-run regenerates the
   Codex managed block whole.
-- Claude maps prompt/tool work to `active --blink`, Stop to `completed --auto-reset`, and a permission
-  request to blocked. `PermissionRequest` fires as the prompt opens.
+- Claude maps prompt/tool work to `active --blink`, Stop to `completed --auto-reset`, Interrupt to idle, and a
+  permission request to blocked. `PermissionRequest` fires as the prompt opens.
+  `Interrupt` (2.1.335) covers a cancel with no key in the pane; an Esc sent with `session type` was measured.
+  A remote client's cancel and a permission stop also fire it, read from the binary, which also skips it while the
+  remote flag `tengu_jolly_tulip` (default on) is off.
+  A queued prompt or an automatic notification turn can start right after it, so its idle can land after that
+  turn's active; the row then reads idle until the turn's next status write.
+  Claude Code 2.1.100 and older ignore a whole `settings.json` that names an unknown event, so the merge writes
+  `Interrupt` only when `claude --version` read at install time says 2.1.101 or later
+  (`AgentHooksInstall.claudeReadsUnknownHookEvents`); an unread version skips that entry alone, reported in the one
+  Claude line, not as a warning. The Mac reads it through its own login-shell probe (`ClaudeVersionProbe`), apart
+  from the OpenCode one so a stalled `claude` costs no other agent's paths; agterm-server runs it from PATH.
+  2.1.101 to 2.1.334 skip the event and run the other hooks; 2.1.334 also warns on stderr at every start.
   `Notification[permission_prompt]` waits about six idle seconds and stays for the sandboxed network
   prompt, which `PermissionRequest` skips. The main thread's PostToolUse clears a prior block because there is
   no answer event; a subagent's cannot, being `--if-idle`.
@@ -267,7 +278,7 @@ The `rebased.mirror` family and `session.sleep` / `.wake` are the exception: the
 as `--rebased` already is, and stay out of `site/commands.html` and `README.md`.
 The synchronization contract below applies to upstream commands.
 
-`terminfo install` is a CLI-only command with no protocol counterpart, one of the four exemptions from the
+`terminfo install` is a CLI-only command with no protocol counterpart, one of the local-only exemptions from the
 protocol/dispatcher contract: it runs `infocmp` and `ssh` locally and never opens the socket, so there is
 nothing for the app to dispatch or read back. `TerminfoInstall` in `agtermCore` owns the argv and the
 pipeline; the CLI owns the typed option surface, deliberately narrower than ssh's so `-G`, `-N`, `-n` and
@@ -294,7 +305,11 @@ over injectable effects, and no archive bytes are sent to the host until the tar
 run by the viewing Mac over ssh (`RemoteSession.pasteReceiveCommand`); [[libghostty]] owns the bundle and
 staging contract. `session.paste` is in `waitsOnNetwork`, since a paste into a remote pane waits on that copy.
 
-`session wait` is not a fifth exemption but a client-side composite, like `overlay open --block`: it
+`keymap check FILE` is another. It runs `parseKeymap`, the app's only source of keymap diagnostics, on the named
+file and never opens the socket, so a candidate file can be checked with no app running. Unlike `KeymapStore.load`,
+a missing file fails: the path was named, so a typo must not read as a clean keymap.
+
+`session wait` is not an exemption but a client-side composite, like `overlay open --block`: it
 opens the socket only for existing reads (`events.read`, `window.list`, `tree`), so there is no
 `session.wait` command and nothing new to read back. It cannot be a server command: the inline accept loop
 would hold the very status writes it waits for. It anchors the cursor BEFORE reading the tree, so a status
@@ -429,12 +444,16 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
 - Every daemon kill in `ZmxClient` hangs up the shell's FOREGROUND JOB, and nothing else. `zmx kill`
   signals the shell's own process group; a pane's creation command (`session.new --command`, a restart line)
   runs in a group of its own and was measured surviving `session.close` and `zmx.kill` as an orphan, while
-  a program typed at the prompt died. Before a kill `foregroundJobs` reads the terminal's foreground group
+  a program typed at the prompt died. Before a kill `hangups` reads the terminal's foreground group
   from the process table, and a kill zmx CONFIRMED sends that group SIGHUP at once, with no timer, so it
   also lands during app termination and before panes mount. A stale-socket or failed kill sends nothing.
   This is what a closed terminal does: `nohup`, `disown`ed and other background jobs are never signalled,
   and a foreground program that ignores hangups survives a close. Do not widen it to the shell's process
   tree. `ProcessSweeper` is nil by default because a test's fake leaders name real pids.
+  A stopped job that catches SIGHUP keeps it pending until continued, so `ProcessResume` waits, off the main
+  thread and bounded, for the captured shell (pid and start time) to exit, then sends SIGCONT to the job
+  members still stopped. A quit can end the process before that pass runs. agterm-server's close, prune,
+  `zmx.kill` and restart do the same.
 - Runtime leader reads never run `zmx list`, which probes daemons one at a time, so a few stalled ones time out
   every pane's answer. The tree, companion duplicate, restart's old and new shell, and the foreground job of a pane
   or session kill read `ZmxClient.sessionLeaderPIDs` on the Mac (each daemon socket's peer pid,
