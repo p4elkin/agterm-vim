@@ -58,6 +58,7 @@ struct PaletteCatalogTests {
             "Reload Hooks",
             "Edit ghostty.conf",
             "Reload Config",
+            "Edit Remotes",
             "Delete Workspace",
             "Show Flagged Sessions",
             "Clear Flagged",
@@ -76,7 +77,7 @@ struct PaletteCatalogTests {
     }
 
     @Test func catalogHasTheExpectedStaticCommandCount() {
-        #expect(PaletteCommand.allCases.count == 68)
+        #expect(PaletteCommand.allCases.count == 69)
     }
 
     @Test func idsRoundTripThroughRawValue() {
@@ -263,8 +264,11 @@ struct PaletteCatalogTests {
         #expect(PaletteCommand.reloadHooks.title(in: Self.live) == "Reload Hooks")
         #expect(PaletteCommand.editHooks.builtinAction == nil)
         #expect(PaletteCommand.reloadHooks.builtinAction == nil)
+        #expect(PaletteCommand.editRemotes.title(in: Self.live) == "Edit Remotes")
+        #expect(PaletteCommand.editRemotes.builtinAction == nil)
         for context in [Self.live, PaletteContext()] {
             #expect(PaletteCommand.editHooks.isEnabled(in: context) == PaletteCommand.editKeymap.isEnabled(in: context))
+            #expect(PaletteCommand.editRemotes.isEnabled(in: context) == PaletteCommand.editKeymap.isEnabled(in: context))
             #expect(PaletteCommand.reloadHooks.isEnabled(in: context) == PaletteCommand.reloadKeymap.isEnabled(in: context))
         }
     }
@@ -274,6 +278,7 @@ struct PaletteCatalogTests {
         .toggleHorizontalSplit, .swapPanes, .toggleScratch, .toggleRebased, .toggleOverlay, .find,
         .previousSession, .nextSession, .previousAttentionSession, .nextAttentionSession,
         .firstSession, .lastSession,
+        .editKeymap, .editHooks, .editGhosttyConfig, .editRemotes,
     ]
 
     /// needRemoteWindow act on a remote window's detached rows, which no local context has.
@@ -312,6 +317,9 @@ struct PaletteCatalogTests {
         #expect(!PaletteCommand.toggleSplit.isEnabled(in: page))
         #expect(!PaletteCommand.find.isEnabled(in: page))
         #expect(!PaletteCommand.toggleScratch.isEnabled(in: page))
+        for edit: PaletteCommand in [.editKeymap, .editHooks, .editGhosttyConfig, .editRemotes] {
+            #expect(!edit.isEnabled(in: page), "\(edit)")
+        }
         #expect(PaletteCommand.renameSession.isEnabled(in: page))
         #expect(PaletteCommand.closeSession.isEnabled(in: page))
     }

@@ -697,7 +697,7 @@ agtermctl session overlay open --html report.html --page</code></pre>
 <p>An overlay runs one program in a temporary terminal over a session and disappears when the program exits, leaving the session as it was. Scripts and agents use it to show an interactive program, such as a diff viewer or a process monitor, full size, as a floating panel, or over one split pane while the other stays live. The <a href="#agtermctl-overlays">agtermctl reference</a> has the commands.</p>
 <ul>
 <li>The same slot can hold a <strong>HUD</strong>: a small passive panel with a message instead of a program. The session stays focused and typable under it.</li>
-<li>⇧⌘J hides a session's program and page overlays without closing them, and brings them back; a hidden program keeps running. The View menu, the command palette, an optional title-bar button (<strong>Settings ▸ Interface</strong>) and <code>agtermctl session overlay hide|show|toggle</code> do the same. File ▸ Edit Keymap…, Edit Hooks… and Edit ghostty.conf… cannot open over a session overlay out of sight: they beep, and bring a hidden one back unless a pane overlay is drawn over it.</li>
+<li>⇧⌘J hides a session's program and page overlays without closing them, and brings them back; a hidden program keeps running. The View menu, the command palette, an optional title-bar button (<strong>Settings ▸ Interface</strong>) and <code>agtermctl session overlay hide|show|toggle</code> do the same. File ▸ Edit Keymap…, Edit Hooks…, Edit ghostty.conf… and Edit Remotes… cannot open over a session overlay out of sight: they beep, and bring a hidden one back unless a pane overlay is drawn over it.</li>
 </ul>
 <p><strong>Pages.</strong> With <code>--html</code> the overlay shows a local HTML page, such as a report or chart an agent just made; with <code>--url</code>, a web page such as a running dev server.</p>
 <ul>
@@ -822,7 +822,7 @@ The action palette over a split session. Attach Remote is greyed out: listed, bu
 <pre class="bash"><code>ssh -o BatchMode=yes studio.local true</code></pre>
 <p>No output means agterm can reach the host. A password or host-key prompt means agterm fails the same way. agterm runs ssh from the app, which has the launch environment, not your shell's: an agent exported in <code>.zshrc</code> passes this check and still fails in agterm. Put <code>IdentityAgent</code> and key settings in <code>~/.ssh/config</code>, which both read.</p>
 <h3 id="remote-sessions-attach">Attach a session</h3>
-<p><strong>File ▸ Attach Remote…</strong> (the <code>attach_remote</code> action, ⌘⇧R by default) lists the hosts in <code>remotes.conf</code>:</p>
+<p><strong>File ▸ Attach Remote…</strong> (the <code>attach_remote</code> action, ⌘⇧R by default) lists the hosts in <code>remotes.conf</code>, in the config directory (<code>~/.config/agterm/remotes.conf</code> by default). <strong>File ▸ Edit Remotes…</strong> opens it in a 95% editor overlay, writing a commented starter first when it is missing. Saving updates the menu; there is nothing to reload.</p>
 <pre><code># remotes.conf, in the config directory: destination [label]
 studio.local          Studio
 me@mini.lan           Mac mini</code></pre>
@@ -830,7 +830,7 @@ me@mini.lan           Mac mini</code></pre>
 <li>The destination is what ssh takes; the rest of the line is an optional picker label. Lines starting with <code>#</code> are comments.</li>
 <li>With more than one host listed, the picker asks which, then shows that host's sessions. The one you choose attaches in the current window, with its companions when it is a top-level session.</li>
 <li>A panel over the session reports the connection while it is made. A failure stays up for five seconds, over the new session when part of a group could not be attached.</li>
-<li>The item is greyed out while the file is missing or empty. An unusable line or an unreadable file is reported in a notification.</li>
+<li>The item is greyed out while the file lists no host. An unusable line or an unreadable file is reported in a notification.</li>
 <li><strong>File ▸ Attach Remote Attention…</strong> (the <code>attach_remote_attention</code> action, ⌥⇧⌘R by default) asks the same question, then lists only that host's blocked, active and completed sessions, blocked first and in the host's order within each status. A companion keeps its parent's name when the parent is idle. If no attachable session reports a status, agterm says so and skips the picker. Some older hosts omit session status.</li>
 </ul>
 <p>From a script:</p>
@@ -1030,6 +1030,7 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 </tr>
 </tbody>
 </table>
+<p>The File menu offers the host once it is listed in <code>remotes.conf</code> on this Mac: open it with <strong>File ▸ Edit Remotes…</strong> and add the host on a line of its own (<a href="#remote-sessions-attach">Attach a session</a> gives the format). The remote items in the File menu stay greyed out while the file lists no host; <code>agtermctl window remote open HOST</code> needs no entry.</p>
 <p><strong>Agent hooks on the host.</strong></p>
 <ul>
 <li>The Codex hooks need jq on the host; without it they are skipped and the install reports the hooks incomplete.</li>
@@ -1046,7 +1047,7 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <li>A development build has no release to install. From a checkout of this repository, <code>scripts/setup-zmx-linux.sh</code> stages the Linux artifacts once and <code>scripts/install-server.sh HOST</code> builds the server from the tree and installs it the same way. It needs Docker, the toolchain of a <a href="#install">source build</a>, and key-based ssh.</li>
 </ul>
 <h3 id="remote-window">Open a remote window</h3>
-<p><strong>File ▸ Open Remote Window…</strong> offers the hosts in <code>remotes.conf</code>, the same list Attach Remote… reads, and opens the only one without asking. It is the <code>open_remote_window</code> keymap action, with no default key. <code>agtermctl window remote open HOST</code> does the same and prints the window id. A window already showing that host is raised rather than opened twice.</p>
+<p><strong>File ▸ Open Remote Window…</strong> offers the hosts in <a href="#remote-sessions-attach"><code>remotes.conf</code></a>, the same list Attach Remote… reads, and opens the only one without asking. It is the <code>open_remote_window</code> keymap action, with no default key. <code>agtermctl window remote open HOST</code> does the same and prints the window id. A window already showing that host is raised rather than opened twice.</p>
 <p>The sidebar is the server's: creating, renaming, splitting, moving and closing sessions and workspaces happen on the server. Selection, focus, font size, split dividers and the window frame stay on this Mac.</p>
 <p>On agterm-server, a pane this Mac creates or restarts with a program holds that program until the first terminal attaches to it, at most 30 seconds, so a program that asks the terminal for its colors at startup, as codex does, gets its answers when a terminal attaches in time. A restart of a pane the window is not laying out, such as the hidden pane of a collapsed split, starts at once. A command created on the server itself, such as an agent there running <code>agtermctl session new --command codex</code>, starts at once even with no terminal attached, and codex started that way can draw its prompt line without the background band; add <code>--attach-pending</code> when a terminal attaches to the pane afterwards.</p>
 <h3 id="remote-window-mac">A window of another Mac</h3>
@@ -1172,6 +1173,23 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <li>a notification sound, a system sound played with each banner: None by default, silenced by Do Not Disturb.</li>
 </ul>
 <p>For a coding agent that only needs to say it is waiting, <a href="#status">agent status</a> usually fits better.</p>
+<h3 id="notifications-progress">Progress bars</h3>
+<p>A program that reports its progress with OSC 9;4, as <code>zig build</code> does, gets a thin bar under its session's name in the sidebar. Hovering the name shows which pane reports and what, such as <code>left: 42%</code>.</p>
+<ul>
+<li>The bar fills to the percent in the accent color while the program runs, in red for an error and in orange for a pause. An error or pause without a percent fills the whole bar, and a report of unknown length gets a sliding segment, held still in the middle while Reduce Motion is on.</li>
+<li>The bar shows the report of the terminal on top: a shown <a href="#terminals-overlay">overlay</a> running a program, then the scratch, then the selected pane's own overlay, then the selected pane. It shows nothing when that terminal has no report, so an overlay that reports nothing hides the bar of the pane it covers until it is hidden or closed. A HUD changes nothing. A page shows the bar of the scratch while the scratch stays visible beneath it, otherwise of the selected pane.</li>
+<li>The bar goes away when the program removes it or resets the terminal, 15 seconds after its last report, or when its pane or overlay exits, closes or restarts. Its going away says nothing about whether the program succeeded: cargo removes it after a failed build too.</li>
+<li>A script, hook or agent tool shell sets the same bar with <code>agtermctl session progress set 42</code>, <code>pause</code>, <code>error</code> or <code>indeterminate</code>, and removes it with <code>clear</code>. From inside a pane, name it with <code>--target "$AGTERM_SESSION_ID" --pane-id "$AGTERM_PANE_ID"</code>, since <code>--target</code> otherwise means the selected session. The bar still goes away 15 seconds after the last write, so a long job repeats it. The command is refused while <code>progress-style = false</code> and for a terminal with no running program. See <a href="/commands">the command reference</a> for every option.</li>
+<li>Cargo reports progress only to terminals it recognizes. Turn it on with <code>term.progress.term-integration = true</code> in <code>~/.cargo/config.toml</code>, or with <code>CARGO_TERM_PROGRESS_TERM_INTEGRATION=true</code>.</li>
+<li><strong>Settings ▸ Interface ▸ Session progress</strong> hides the bar, while <code>agtermctl tree --json</code> and the <code>progress</code> event keep reporting. <code>progress-style = false</code> in <a href="#ghostty-conf">ghostty.conf</a> ignores reports altogether and clears the ones shown.</li>
+<li>A remote session shows its bar too, since a program's report arrives in the pane's output. A Mac that attaches to a session on another Mac gets each pane's current bar, with the time it has left; a Mac viewing a pane on an agterm-server host picks up the program's bar when the program next reports. A <code>session progress</code> write on the Mac or host a session runs on reaches the Macs viewing it, unless one sets <code>progress-style = false</code>. A write on a viewing Mac stays there, and a later report from the session's own machine can replace it. An agterm-server host's own <code>tree</code> and <code>events</code> list only bars set with <code>session progress</code>, and it accepts a write to a pane held at its exit prompt by <code>--wait</code>. That bar goes away 15 seconds after its last write. An overlay shown on another Mac reports there only: the Mac it runs on lists no progress for it, and a <code>session progress</code> write to that overlay goes to the Mac showing it.</li>
+</ul>
+<figure>
+<img src="/assets/docs-progress-bars.webp" alt="Sidebar with a blue bar at 62 percent under release build, a red bar at 30 percent under ui tests and an orange bar at 70 percent under asset sync" width="220" height="145" loading="lazy">
+<figcaption>
+A build at 62%, a test run stopped on an error at 30%, and a paused sync at 70%.
+</figcaption>
+</figure>
 </section>
 
           <!-- ACCESSIBILITY -->
@@ -1194,7 +1212,7 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
           <section id="settings" class="doc-v2" style="scroll-margin-top: 88px; padding-top: 56px">
 <h2>Customization &amp; settings</h2>
 <p><strong>Themes.</strong> View ▸ Select Theme… (also in the action palette) previews each of the 512 bundled themes on the open terminals as you move through the list. Enter keeps the theme and saves it to Settings; Esc goes back to the one you started on.</p>
-<p><strong>Settings (⌘,)</strong> has six tabs. Most changes apply at once; a change of restore mode applies at the next launch.</p>
+<p><strong>Settings (⌘,)</strong> has six tabs. Most changes apply at once; a change of restore mode applies at the next launch. Hovering a setting's label explains what it does.</p>
 <h3 id="settings-general">General</h3>
 <ul>
 <li>Mouse scroll speed and right-click to paste.</li>
@@ -1226,7 +1244,7 @@ The Appearance tab.
 <p><strong>Reduce Transparency and Reduce Motion.</strong> With macOS Reduce Transparency on, translucent windows, palettes and switchers show opaque and unblurred; your saved opacity and blur are kept and come back when it is off. <strong>Ignore Reduce Transparency</strong> (off by default) keeps the window's opacity and blur anyway; palettes and switchers stay opaque. Reduce Motion keeps status colors and glyphs but stops their pulsing in the sidebar and the dashboard.</p>
 <h3 id="settings-interface">Interface</h3>
 <figure>
-<img src="/assets/docs-settings-interface.webp" alt="Settings Interface tab with title bar and sidebar toggles" width="360" height="532" loading="lazy">
+<img src="/assets/docs-settings-interface.webp" alt="Settings Interface tab with title bar and sidebar toggles, including Session progress" width="360" height="559" loading="lazy">
 <figcaption>
 The Interface tab: title-bar and sidebar controls, plus the quick terminal's size. A toggle for a button shows that button's icon.
 </figcaption>
@@ -1239,6 +1257,7 @@ The Interface tab: title-bar and sidebar controls, plus the quick terminal's siz
 <li><strong>Workspace add-session</strong> is the + shown on a workspace row on hover.</li>
 <li>Hiding <strong>Workspace icons</strong> or <strong>Session icons</strong> gives names more room, and takes what the icon shows with it: a session's split, flag fill, remote cloud, page glyph and icon-only tint, and a workspace's focus mark. A remote session's connection notice then shows when you hover its name.</li>
 <li>Hiding <strong>Workspace chevrons</strong> moves every row left into their space; a workspace row then gives no sign of being folded.</li>
+<li><strong>Session progress</strong> is the <a href="#notifications-progress">progress bar</a> under a session's name.</li>
 <li><strong>Session info</strong>: where a session's <a href="#status-info">info line</a> shows: Always, Flagged (the flagged view only) or Off.</li>
 <li><strong>Active window only</strong> (off by default) shows the sidebar only in the frontmost window and hides it in the others, so the sidebar moves with focus.</li>
 <li><strong>Quick Terminal ▸ Size</strong>: the quick terminal's share of the screen (<a href="#terminals-quick">Quick terminal</a>).</li>
@@ -1275,7 +1294,7 @@ command &quot;Deploy&quot;               ./deploy.sh
 global-hotkey ctrl+opt+space
 # your own viewer for ⌘-clicked files
 open *.md  glow-page.sh &quot;$AGT_PATH&quot;</code></pre>
-<p><strong>Editing.</strong> File ▸ Edit Keymap… (also in the action palette) opens the file in a 95% overlay running <code>$VISUAL</code> or <code>$EDITOR</code> (vi if neither is set) and reloads it when the editor quits. Apply edits made elsewhere with File ▸ Reload Keymap or <code>agtermctl keymap reload</code>. A bad line never discards the rest: it shows in the diagnostics list in Settings ▸ Key Mapping while the good lines apply. To catch it before that, <code>agtermctl keymap check FILE</code> checks a file without loading it, even with agterm not running: it prints each diagnostic, or <code>ok</code>, and exits 1 on any.</p>
+<p><strong>Editing.</strong> File ▸ Edit Keymap… (also in the action palette, and greyed out in a window with no session) opens the file in a 95% overlay running <code>$VISUAL</code> or <code>$EDITOR</code> (vi if neither is set) and reloads it when the editor quits. Apply edits made elsewhere with File ▸ Reload Keymap or <code>agtermctl keymap reload</code>. A bad line never discards the rest: it shows in the diagnostics list in Settings ▸ Key Mapping while the good lines apply. To catch it before that, <code>agtermctl keymap check FILE</code> checks a file without loading it, even with agterm not running: it prints each diagnostic, or <code>ok</code>, and exits 1 on any.</p>
 <h3 id="keymap-chords">Chords</h3>
 <ul>
 <li>A chord is modifier words (<code>ctrl</code>, <code>cmd</code>, <code>opt</code>, <code>shift</code>) joined by <code>+</code>, then a base key: a single character, <code>tab</code>, <code>space</code>, <code>return</code>, <code>delete</code>, <code>left</code>, <code>right</code>, <code>up</code>, <code>down</code>, or <code>f1</code> through <code>f20</code>.</li>
@@ -1503,6 +1522,10 @@ agtermctl notify &quot;needs input&quot; --target &quot;$AGT_SESSION_ID&quot; --
 <tr>
 <td><code>opener.run</code></td>
 <td>an <code>open</code> rule ran on a clicked file; carries <code>path</code>, the rule's <code>selector</code> list and the clicked <code>pane</code>, plus <code>host</code> for a file copied from another host</td>
+</tr>
+<tr>
+<td><code>progress</code></td>
+<td>a pane's <a href="#notifications-progress">progress report</a> starts, pauses, shows an error, resumes or clears; a change of percent alone fires nothing</td>
 </tr>
 <tr>
 <td><code>tree.changed</code></td>

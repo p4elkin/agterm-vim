@@ -279,7 +279,7 @@ struct agtermApp: App {
                                               env: surfaceEnv(for: $0, pane: .right), services: surfaceServices)
                     },
                     makeOverlaySurface: {
-                        Self.makeOverlaySurface(for: $0, store: $1, pane: $2, env: surfaceEnv(for: $0))
+                        Self.makeOverlaySurface(for: $0, store: $1, pane: $2, env: surfaceEnv(for: $0), library: library)
                     },
                     makeScratchSurface: { session, store in
                         // suppress the scratch's creation autoFocus when a caller's program overlay or the
@@ -637,6 +637,7 @@ struct agtermApp: App {
             Self.persistFontSize(size, from: view, store: store, sessionID: sessionID)
         }
         Self.wireSearchCallbacks(view, store: store, sessionID: sessionID, actions: services.actions)
+        Self.wireProgress(view, sessionID: sessionID, library: services.library)
         // a remote pane draws its own notice over the kept screen, so Ghostty's prompt text stays off it
         view.consumesHeldExit = session.remoteHost != nil
         // a fresh attach owes nothing to an earlier one's end; a reopened catalog pane keeps its identity
@@ -649,6 +650,7 @@ struct agtermApp: App {
             if let pane = UUID(uuidString: view.paneToken),
                view.session?.surface === view || view.session?.splitSurface === view {
                 RemoteReconnectBook.shared.cancel(pane: pane)
+                store.clearProgress(token: view.paneToken, reason: .exited)
             }
             Self.remotePaneStopped(view, store: store, sessionID: sessionID, library: services.library,
                                    attach: services.actions.remoteAttacher as? RemoteAttachLines)
@@ -688,6 +690,7 @@ struct agtermApp: App {
             session.searchSelected = nil
             session.searchSurface = nil
         }
+        store.clearProgress(token: old.paneToken, reason: .replaced)
         if old.isSplitPane { session.splitSurface = view } else { session.surface = view }
         if spawnFirst {
             view.frame = old.frame.isEmpty ? NSRect(x: 0, y: 0, width: 800, height: 600) : old.frame
@@ -881,7 +884,7 @@ struct agtermApp: App {
     /// ran. Its body file is the helper's only input, deleted with the surface like the exit-code file.
     @MainActor
     static func makeOverlaySurface(for session: Session, store: AppStore, pane: OverlayPane?,
-                                   env: [String: String]) -> GhosttySurfaceView {
+                                   env: [String: String], library: WindowLibrary) -> GhosttySurfaceView {
         let sessionID = session.id
         guard let spec = Self.overlaySpec(for: session, pane: pane) else {
             // a host mounted from a stale pass after the overlay closed. A torn-down view has no callbacks
@@ -937,7 +940,8 @@ struct agtermApp: App {
                 guard let pane = livePane() else { return }
                 store.closePaneOverlay(sessionID, pane: pane)
             }
-            view.onExitHeld = {
+            view.onExitHeld = { [weak view] in
+                if let view { store.clearProgress(token: view.progressToken, reason: .exited) }
                 guard let pane = livePane() else { return }
                 store.replicaOverlayHeld(forSession: sessionID, pane: pane)
             }
@@ -956,8 +960,13 @@ struct agtermApp: App {
                 view.onExitCodeCaptured = { store.recordOverlayExit(sessionID, code: $0) }
             }
             view.onExit = { store.closeOverlay(sessionID) }
-            view.onExitHeld = { store.replicaOverlayHeld(forSession: sessionID, pane: nil) }
+            view.onExitHeld = { [weak view] in
+                if let view { store.clearProgress(token: view.progressToken, reason: .exited) }
+                store.replicaOverlayHeld(forSession: sessionID, pane: nil)
+            }
         }
+        // the HUD's helper is the app's own painter and never reports
+        if !isHud { Self.wireProgress(view, sessionID: sessionID, library: library) }
         // typing is user activity: resets the auto-follow idle timer so an idle fire can't change the selection
         // (vanishing the overlay) mid-typing. destroySurface nils this, breaking the store->surface->closure cycle.
         view.onUserInput = { _ in store.noteUserActivity(typed: true) }

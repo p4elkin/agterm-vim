@@ -283,6 +283,10 @@ public final class HeadlessActions: ControlActions {
         refuse(.sessionInfo)
     }
 
+    public func setSessionProgress(_ target: String?, window: String?, write: ControlProgressWrite) -> ControlResponse {
+        refuse(.sessionProgress)
+    }
+
     public func setSessionExpansion(_ target: String?, window: String?, expanded: Bool) -> ControlResponse {
         refuse(expanded ? .sessionExpand : .sessionCollapse)
     }

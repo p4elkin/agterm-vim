@@ -173,6 +173,17 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Fix.** The poll is bounded by 3000 attempts of 10 ms instead of a deadline, so a long stall spends wall time
   but not attempts; `noteUndo` keeps no task handle to await.
 
+### `AppStoreProgressTests.aQueuedPercentPublishesWithoutAnotherReport`
+
+- **Symptom.** `(f.store.shownProgress(of: f.session)?.progress.percent → nil) == 60` at line 78 after 124.6 s,
+  macOS only; suites in the same run took over 100 s. Nil rather than 42 means the report was gone, not unpublished.
+- **Runs.** Job 144909996049, the master push of PR #1164's merge, the test's first macOS CI run.
+- **Cause, inferred from CI timing, not reproduced locally.** The test reported through the real clock, and a report
+  expires 15 s after it arrives. A main actor stalled past that let the 0.1 s tick run after the deadline, and
+  `ProgressBook.tick` expires a report before it publishes a queued percent.
+- **Fix.** `AppStore.progressNow` is the clock the progress tick reads; the test freezes it and advances it to
+  0.2 s, so the real ticker still fires but the deadline is never reached.
+
 ### `SshConnectionPoolTests` cases waiting in `held()` on Linux
 
 - **Symptom.** `Expectation failed: await held()` in `callersArrivingDuringAStartShareIt`,
@@ -494,6 +505,19 @@ above. That it follows the drag and paste tests releasing their named pasteboard
   another surface keeps producing; that last test now waits until its producer has filled the mailbox. Those
   tests do not cover what failed here: most stalls hit `session new` or `tree` before any close.
   The stall stays open in `docs/backlog/control-calls-stall-under-title-flood-on-ci.md`.
+
+## Cloudflare Pages preview
+
+### `Cloudflare Pages` check: "Build failed" at 0 seconds
+
+- **Symptom.** The `Cloudflare Pages` check on a PR goes red with `Build failed`, its start and end time the same
+  second, while the GitHub Actions jobs are unaffected.
+- **Runs.** Preview deployment 31d3cf8d (PR #1166, head 0479f3af).
+- **Cause, reported by Cloudflare.** The preview build timed out during initialization. The build log, read with
+  `cf pages deployments history logs get <deployment-id> --project-name agterm`, holds the one line
+  `Failed: build failed to initialize in time`. The deployment id is the last segment of the check's dashboard URL.
+- **Fix.** None in the repository. `cf pages deployments retry <deployment-id> --project-name agterm` passed
+  (deployment 68fdcb69) and turned the check green.
 
 ## Still open
 

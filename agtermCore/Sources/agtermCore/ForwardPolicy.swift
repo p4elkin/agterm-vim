@@ -27,7 +27,7 @@ public enum ForwardPolicy {
             return .served
         case .sessionOverlayReload, .sessionOverlayNavigate, .sessionOverlaySubmit, .sessionOverlayCopy, .sessionOverlayText,
              .pickOpen, .pickResult, .pickCancel,
-             .sessionFlag, .sessionTint, .sessionInfo, .sessionSelect, .sessionReveal, .sessionFocus, .sessionBackground,
+             .sessionFlag, .sessionTint, .sessionInfo, .sessionProgress, .sessionSelect, .sessionReveal, .sessionFocus, .sessionBackground,
              .sessionCopy, .sessionPaste, .sessionPasteText, .sessionSelectAll, .sessionSearch,
              .sessionBookmarkAdd, .sessionBookmarkList, .sessionBookmarkGo, .sessionBookmarkRemove,
              .sessionRebasedShow, .sessionRebasedToggle,

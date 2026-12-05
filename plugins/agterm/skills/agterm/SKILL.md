@@ -1,13 +1,13 @@
 ---
 name: agterm
 description: >
-  Drive the agterm terminal via agtermctl:
-  manage and move sessions, companions, workspaces, top-level sessions; split panes; toggle scratch; run/hide/show overlays;
+  Drive agterm via agtermctl:
+  manage/move sessions, companions, workspaces, top-level sessions; split panes; toggle scratch; run/hide/show overlays;
   read exit status; show HTML pages (taking dropped files), URLs or dev servers in an overlay/page row;
-  post a HUD/caption/notification/sidebar activity line; message panes; show a picker, question or input dialog; show images/markdown/code/JSONL/PDF; type
+  post a HUD/caption/notification/sidebar activity line/progress bar; message panes; show a picker/question/input dialog; show images/markdown/code/JSONL/PDF; type
   into or restart a pane by id, copy selection, set clipboard, paste files/images, search scrollback; manage windows, font size,
   theme; reload or edit the keymap, event hooks and agterm-scoped ghostty config; run a custom command or file renderer; read
-  a closed window's screen; subscribe to status, notify, lifecycle, selection,
+  a closed window's screen; subscribe to status, notify, progress, lifecycle, selection,
   pane, tree and launch events; wait on agent status.
   Covers window/workspace/session addressing, session links, AGTERM_* variables,
   another Mac's sessions/windows, agterm-server hosts, cookbook recipes, version/upgrades, diagnosing
@@ -29,7 +29,8 @@ when_to_use: >
   open a sub-session under this one, fold a session's companions, show a page as a companion of this
   session, open a page as its own session row in the sidebar, run my custom command, send a message to the other pane or another agent, read my messages,
   wait for a message, tell me when the selected session changes,
-  wait until that worker session finishes, bring back the session I just closed, park a session,
+  wait until that worker session finishes, watch a build's progress,
+  show a progress bar for my job or hook in the sidebar, bring back the session I just closed, park a session,
   put a remote row to sleep or wake it, type into or read a sleeping remote row,
   hide parked rows, turn on normal mode,
   move this workspace or session to another window,
@@ -306,7 +307,8 @@ been recorded, so find sessions nobody has looked at in a while by age, not by a
 spec — image/text watermark or solid color — set via `session background`, omitted when none — the read side of set/clear),
 `paneBackgrounds` (per-pane overrides from `session background --pane`; an absent pane inherits `background`),
 `unseen` (the unseen-notification badge count — raised by `notify`/OSC 9/777, cleared by `session
-seen`; omitted when zero), `commandWait`/`splitCommandWait` (whether either pane's `--command` was
+seen`; omitted when zero), `progress` (each terminal's OSC 9;4 report or `session progress` write as `{pane, state, percent?}`, `pane` also `overlay`,
+`overlay-left` or `overlay-right` for a program overlay, the bar under the row's name; omitted when none reports), `commandWait`/`splitCommandWait` (whether either pane's `--command` was
 created with `--wait` to hold open after exit, the read side of `session new --wait`; each omitted for a
 plain or non-holding pane), `overlaySizePercent` (an open overlay's floating-panel percent 1-100,
 omitted for a full-pane overlay or no overlay so gate on `overlay` first; the read side of `session
@@ -380,8 +382,12 @@ selection moved; carries the session that lost it as `previous`), `session.parke
 `pane.split`, `pane.scratch`, `pane.focused` (a session's selection moved between its two split panes;
 carries the pane and its `paneID`), `remote.opened`, `remote.closed`, `app.launched` (once per app run, when
 hooks and the socket are ready), `message` (mail queued for a pane; carries `paneID`, `from` and
-`messageID`, never the body) and `opener.run` (an `open` rule ran on a clicked file; carries `path`,
-`selector`, `pane`, and `host` for a copied file); resume with paired `--run RUN --after SEQ`; and set page size with
+`messageID`, never the body), `opener.run` (an `open` rule ran on a clicked file; carries `path`,
+`selector`, `pane`, and `host` for a copied file) and
+`progress` (a pane's or program overlay's OSC 9;4 progress report or `session progress` write started, paused, errored, resumed or cleared; carries
+`pane` (`left`, `right`, `scratch`, `overlay`, `overlay-left` or `overlay-right`), `transition`,
+`state`, an optional `percent` and a clear's `reason`; a percent-only change and a set/indeterminate switch emit nothing,
+so read `progress` on the tree for those; a clear carries no exit status); resume with paired `--run RUN --after SEQ`; and set page size with
 `--limit 1...1000`. The app retains 4,096 events for one process run. Cursor
 run changes, expiry, and ahead-of-tail errors are fatal and are never silently rebaselined. Once the stream holds a
 cursor, a refused connection is retried with that cursor for about 30 s before the stream exits.
@@ -572,6 +578,11 @@ omitted when expanded).
   whole line, so pass every flag every time. A process reporting activity must pass a positive `--hide-after`
   and set the line again before it runs out, so the line goes away if the process dies. Not kept across a
   relaunch. Read back as the tree's `info`; details in reference.md.
+- `session progress <set|pause|error|indeterminate|clear> [PERCENT] [--pane P] [--pane-id ID] [--target]` - set
+  the sidebar progress bar a program would set with OSC 9;4, from a shell without the pane's output (a tool shell, a
+  hook, a background job). `set` needs PERCENT (0...100). It expires 15 s after the last write, so repeat it while the
+  job runs. From a pane: `--target "$AGTERM_SESSION_ID" --pane-id "$AGTERM_PANE_ID"`. Refused while
+  `progress-style = false`. Read back as the tree's `progress`; details in reference.md.
 - `session tint <COLOR|#rrggbb|clear> [--on icon|name|icon,name]` (COLOR: red, orange, yellow, green, blue,
   purple, gray, teal, pink, brown, indigo, mint) and `workspace tint`
   (same arguments) - color a sidebar row so it stands out, e.g. red for production; a workspace tint colors only

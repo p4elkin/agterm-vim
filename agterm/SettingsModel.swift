@@ -538,6 +538,22 @@ final class SettingsModel {
     /// remotesURL is the resolved `remotes.conf`, beside `keymap.conf`.
     var remotesURL: URL { ConfigPaths.remotesPath(configDirectory: configDirectoryURL()) }
 
+    /// Write the commented starter `remotes.conf` (and its directory) when none exists. Only Edit Remotes
+    /// calls it; a launch never creates the file.
+    func ensureStarterRemotes() {
+        let url = remotesURL
+        // a symlink whose target is missing counts as present: the atomic write would replace the link
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil { return }
+        if FileManager.default.fileExists(atPath: url.path) { return }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try ConfigPaths.starterRemotesConf().write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            logger.notice("could not write starter remotes at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     /// remotes follows `remotes.conf` on disk; File ▸ Attach Remote lists its entries.
     @ObservationIgnored private(set) lazy var remotes = RemotesWatcher(url: remotesURL) {
         NotificationManager.shared.notifyRemotesDiagnostics(count: $0)
@@ -691,7 +707,15 @@ final class SettingsModel {
         // open windows reset live, closed ones by rewriting their snapshot file (the shared config reset
         // every surface to the default size, so a closed window mustn't reopen later overriding the new default).
         library.resetSessionFontSizesAllWindows()
-        return GhosttyApp.shared.reloadConfig(surfaces: liveSurfaces(), isDark: isDark)
+        let count = GhosttyApp.shared.reloadConfig(surfaces: liveSurfaces(), isDark: isDark)
+        clearProgressIfDisabled()
+        return count
+    }
+
+    // reports already shown stay until expiry otherwise, since only new ones are dropped while it is off
+    private func clearProgressIfDisabled() {
+        guard !GhosttyApp.shared.progressStyle else { return }
+        for id in library.openIDs() { library.store(for: id)?.clearAllProgress(reason: .disabled) }
     }
 
     /// The appearance-flip variant: re-feeds the config so libghostty re-resolves the dual theme but KEEPS
@@ -701,6 +725,7 @@ final class SettingsModel {
     /// actually applied.
     private func reloadConfigPreservingSessionZoom(isDark: Bool) {
         GhosttyApp.shared.reloadConfig(surfaces: liveSurfaces(), isDark: isDark)
+        clearProgressIfDisabled()
         lastAppliedIsDark = isDark
     }
 

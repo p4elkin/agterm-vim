@@ -278,6 +278,7 @@ extension AppStore {
         if session.hudPaneIdentity == session.paneIdentity { closeHud(session.id) }
         if session.askPaneIdentity == session.paneIdentity { session.cancelPendingAsk() }
         let exited = [session.surface, session.splitSurface].compactMap { $0 }
+        clearPaneProgress(of: session, reason: .exited)
         exited.forEach { $0.teardown() }
         session.surface = nil
         session.splitSurface = nil
@@ -296,6 +297,7 @@ extension AppStore {
         session.foregroundCommand = nil
         session.clearPendingRestoreOverrides()
         session.oscTitle = nil
+        clearProgress(of: session.leftOverlaySurface, reason: .closed)
         session.teardownPaneOverlay(.left)
         session.paneActivity[.left] = nil
         session.paneActivity[.right] = nil

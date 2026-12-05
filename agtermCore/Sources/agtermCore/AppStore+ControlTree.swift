@@ -144,7 +144,8 @@ extension AppStore {
                                               collapsed: !session.isExpanded && parents.contains(session.id) ? true : nil,
                                               content: session.content == .page ? "page" : nil, info: session.effectiveInfo,
                                               remoteSessionID: session.remoteSessionID,
-                                              followsCompanions: session.parentID == nil && session.remotePresentation?.followsCompanions == true ? true : nil)
+                                              followsCompanions: session.parentID == nil && session.remotePresentation?.followsCompanions == true ? true : nil,
+                                              progress: progressNodes(of: session))
                 if session.remoteHost != nil {
                     node.remoteState = session.remotePresentation?.rowState.rawValue
                     node.remoteSession = session.remotePresentation?.binding.remoteSessionID

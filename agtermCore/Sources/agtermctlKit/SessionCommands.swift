@@ -25,7 +25,7 @@ struct Session: ParsableCommand {
                       Split.self, Swap.self, Lead.self, Scratch.self, Focus.self, Resize.self, Copy.self, Paste.self,
                       SelectAll.self,
                       Text.self, Status.self, Restore.self, Restart.self, FlagCommand.self, Park.self, Sleep.self, Wake.self, Context.self,
-                      Info.self, Tint.self, Seen.self, Search.self, Mark.self, BookmarkCommand.self, Background.self,
+                      Info.self, ProgressCommand.self, Tint.self, Seen.self, Search.self, Mark.self, BookmarkCommand.self, Background.self,
                       Overlay.self, Hud.self, RebasedCommand.self, Wait.self, Collapse.self, Expand.self, Convert.self]
     )
 

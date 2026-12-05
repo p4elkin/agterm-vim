@@ -22,6 +22,7 @@ public enum ControlEventKind: String, Codable, CaseIterable, Sendable, Equatable
     case appLaunched = "app.launched"
     case message
     case openerRun = "opener.run"
+    case progress
 }
 
 /// Kind-specific event data. Optional fields keep the encoded payload compact while preserving one
@@ -60,12 +61,19 @@ public struct ControlEventPayload: Codable, Sendable, Equatable {
     public var messageID: String?
     /// The `remote.opened` / `remote.closed` row's session id on its origin, the id `zmx attach` takes.
     public var remoteSessionID: String?
-    /// The `session.slept` / `session.woke` reason, a `RemoteSleepReason` raw value.
-    public var reason: String?
     /// The `opener.run` file the rule's command received.
     public var path: String?
     /// The `opener.run` rule's selector list as `keymap.conf` wrote it.
     public var selector: String?
+    /// The `progress` pane's resulting report state, nil on `cleared`.
+    public var state: String?
+    /// The `progress` change: started, resumed, paused, error or cleared.
+    public var transition: String?
+    /// The `progress` report's percent, nil when it carried none.
+    public var percent: Int?
+    /// The `session.slept` / `session.woke` reason (a `RemoteSleepReason` raw value), or why a `progress` report
+    /// was cleared.
+    public var reason: String?
 
     public init(name: String? = nil, status: String? = nil, pane: String? = nil,
                 blink: Bool? = nil, color: String? = nil, shape: String? = nil,
@@ -73,7 +81,11 @@ public struct ControlEventPayload: Codable, Sendable, Equatable {
                 title: String? = nil, body: String? = nil,
                 host: String? = nil, paneID: String? = nil, parent: String? = nil,
                 from: String? = nil, messageID: String? = nil, remoteSessionID: String? = nil,
-                reason: String? = nil, path: String? = nil, selector: String? = nil) {
+                path: String? = nil, selector: String? = nil, state: String? = nil,
+                transition: String? = nil, percent: Int? = nil, reason: String? = nil) {
+        self.state = state
+        self.transition = transition
+        self.percent = percent
         self.reason = reason
         self.remoteSessionID = remoteSessionID
         self.path = path
