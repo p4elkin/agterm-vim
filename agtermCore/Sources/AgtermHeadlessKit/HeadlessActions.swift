@@ -51,7 +51,9 @@ public final class HeadlessActions: ControlActions {
             return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
                                                                                                        value: value)))
         }
-        switch ForwardPolicy.route(request, holdsJob: session?.remoteOverlays.slot(pane) != nil) {
+        // a --respawn job waiting for a presenter has no slot, and only this origin can drop it
+        let waiting = request.cmd == .sessionOverlayClose && session.map { headless.respawns.isWaiting(session: $0.id, pane: pane) } == true
+        switch ForwardPolicy.route(request, holdsJob: session?.remoteOverlays.slot(pane) != nil || waiting) {
         case .forwarded: return withDraft(await headless.forwarder.forward(request, session: session?.id), for: request)
         case .refused(let reason):
             return ControlResponse(ok: false, error: HeadlessCatalog.refusal(request.cmd, reason))
@@ -59,11 +61,17 @@ public final class HeadlessActions: ControlActions {
         }
     }
 
-    /// A served page the Mac answers as dismissed carries the draft it posted here, which the Mac never saw.
+    /// A served page the Mac answers as dismissed carries the submit or the draft it posted here, which the Mac never
+    /// saw; a submit can land while the poll is forwarded.
     private func withDraft(_ response: ControlResponse, for request: ControlRequest) -> ControlResponse {
         guard request.cmd == .sessionOverlayResult, let page = request.args?.page,
-              let outcome = response.result?.pageOutcome, outcome.outcome == .dismissed, outcome.value == nil,
-              let draft = headless.pages.draftValue(page: page) else { return response }
+              let outcome = response.result?.pageOutcome, outcome.outcome == .dismissed, outcome.value == nil else { return response }
+        if let value = headless.pages.submittedValue(page: page) {
+            headless.forwarder.markEnded(page: page)
+            return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
+                                                                                                       value: value)))
+        }
+        guard let draft = headless.pages.draftValue(page: page) else { return response }
         return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: outcome.pageID, outcome: .dismissed,
                                                                                                    value: draft)))
     }
@@ -434,6 +442,7 @@ public final class HeadlessActions: ControlActions {
                 }
                 return ControlResponse(ok: false, error: error)
             }
+            headless.respawns.swapPanes(session: session.id)
             headless.persist(store)
             return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString))
         }

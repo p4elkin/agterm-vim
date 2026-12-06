@@ -12,13 +12,21 @@ struct HeadlessRespawnTests {
         presenter.bodies.compactMap { if case .overlayRequest(let overlay) = $0 { overlay } else { nil } }
     }
 
-    /// A reader opened with `--respawn` over the right pane, claimed and running under `presenter`.
-    private func running(_ fixture: HeadlessActionFixture, _ presenter: Presenter, respawn: Bool = true) async throws
-        -> (job: String, helper: ActionTestStreams.Job) {
-        if fixture.session.splitSurface == nil { _ = try fixture.split() }
+    private func closes(_ presenter: Presenter) -> [String] {
+        presenter.bodies.compactMap { if case .overlayClose(let change) = $0 { change.job } else { nil } }
+    }
+
+    private func command(_ fixture: HeadlessActionFixture, _ overlay: PresentationOverlay?) -> String? {
+        overlay.flatMap { fixture.headless.overlayJobs.job($0.job)?.context.command }
+    }
+
+    /// A reader opened with `--respawn` over `pane`, claimed and running under `presenter`.
+    private func running(_ fixture: HeadlessActionFixture, _ presenter: Presenter, respawn: Bool = true, pane: String? = "right",
+                         command: String = "agterm-chat-reader") async throws -> (job: String, helper: ActionTestStreams.Job) {
+        if pane == "right", fixture.session.splitSurface == nil { _ = try fixture.split() }
         let opened = try await fixture.dispatch(.sessionOverlayOpen) {
-            $0.command = "agterm-chat-reader"
-            $0.pane = "right"
+            $0.command = command
+            $0.pane = pane
             $0.respawn = respawn ? true : nil
         }
         #expect(opened.ok)
@@ -27,6 +35,10 @@ struct HeadlessRespawnTests {
         let helper = try #require(fixture.streams.jobs.last)
         try helper.report(.started)
         return (job, helper)
+    }
+
+    private func closeRequest(_ fixture: HeadlessActionFixture) -> ControlRequest {
+        HeadlessRequests.request(.sessionOverlayClose, target: fixture.session.id.uuidString) { $0.pane = "right" }
     }
 
     @Test func aJobWhoseLinkDroppedOpensAgainForTheNextPresenter() async throws {
@@ -43,7 +55,7 @@ struct HeadlessRespawnTests {
 
         let again = try #require(requests(awake).last)
         #expect(again.job != job)
-        #expect(fixture.headless.overlayJobs.job(again.job)?.context.command == "agterm-chat-reader")
+        #expect(command(fixture, again) == "agterm-chat-reader")
         #expect(fixture.session.remoteOverlays.slot(.right)?.job == again.job)
     }
 
@@ -78,22 +90,31 @@ struct HeadlessRespawnTests {
         #expect(fixture.session.remoteOverlays.slot(.right) == nil)
     }
 
-    @Test func aCloseOnTheOriginOrTheProgramsOwnExitEndsItForGood() async throws {
+    @Test func aCloseOnTheOriginEndsItForGood() async throws {
         let fixture = try HeadlessActionFixture()
         defer { fixture.cleanUp() }
         let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
-        let (_, closed) = try await running(fixture, mac)
-        #expect(try await fixture.dispatch(.sessionOverlayClose) { $0.pane = "right" }.ok)
-        try closed.report(.canceled)
-        let (_, exited) = try await running(fixture, mac)
-        try exited.report(.exited(0))
-        let before = requests(mac).count
+        let (_, helper) = try await running(fixture, mac)
+        #expect(await fixture.actions.respond(to: closeRequest(fixture)).ok)
+        try helper.report(.canceled)
 
         mac.disconnect()
         let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
 
         #expect(requests(next).isEmpty)
-        #expect(requests(mac).count == before)
+    }
+
+    @Test func theProgramsOwnExitEndsItForGood() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, helper) = try await running(fixture, mac)
+        try helper.report(.exited(0))
+
+        mac.disconnect()
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        #expect(requests(next).isEmpty)
     }
 
     @Test func withoutRespawnALostLinkLeavesTheSlotEmpty() async throws {
@@ -138,9 +159,176 @@ struct HeadlessRespawnTests {
         asleep.disconnect()
         try helper.report(.canceled)
 
-        #expect(try await fixture.dispatch(.sessionOverlayClose) { $0.pane = "right" }.ok)
+        #expect(await fixture.actions.respond(to: closeRequest(fixture)).ok)
         let awake = try Presenter(fixture.headless.hub, session: fixture.session.id)
 
         #expect(requests(awake).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func aPresenterTakeHandsTheReaderToTheNewPresenterInEitherOrder(_ closeFirst: Bool) async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let old = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (job, helper) = try await running(fixture, old)
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        next.send(.presenterTake)
+        #expect(closes(old) == [job])
+        if closeFirst { old.send(.overlayClosed(PresentationOverlayChange(job: job))) }
+        try helper.report(.canceled)
+        if !closeFirst { old.send(.overlayClosed(PresentationOverlayChange(job: job))) }
+
+        let again = try #require(requests(next).last)
+        #expect(requests(next).count == 1)
+        #expect(fixture.session.remoteOverlays.slot(.right)?.job == again.job)
+    }
+
+    @Test func aLateCancelOpensAgainOnlyItsOwnJob() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let asleep = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, late) = try await running(fixture, asleep)
+        asleep.disconnect()
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (closed, helper) = try await running(fixture, mac, pane: "left")
+        try helper.report(.canceled)
+
+        try late.report(.canceled)
+        mac.send(.overlayClosed(PresentationOverlayChange(job: closed)))
+
+        #expect(requests(mac).count == 2)
+        #expect(fixture.session.remoteOverlays.slot(.left) == nil)
+    }
+
+    @Test func aClosedSplitKeepsNoJob() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, helper) = try await running(fixture, mac)
+
+        #expect(try await fixture.dispatch(.sessionSplitClose).ok)
+        try helper.report(.canceled)
+        #expect(fixture.headless.respawns.isEmpty)
+        _ = try fixture.split()
+        mac.disconnect()
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        #expect(requests(next).isEmpty)
+    }
+
+    @Test func aPromotedSplitKeepsItsReaderAndTheClosedPrimaryDropsItsOwn() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, right) = try await running(fixture, mac, command: "right-reader")
+        let (_, left) = try await running(fixture, mac, pane: "left", command: "left-reader")
+
+        fixture.headless.paneExited(.left, of: fixture.session, in: fixture.store)
+        try left.report(.canceled)
+        mac.disconnect()
+        try right.report(.canceled)
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        #expect(requests(next).count == 1)
+        #expect(command(fixture, requests(next).last) == "right-reader")
+        #expect(fixture.session.remoteOverlays.slot(.left)?.job == requests(next).last?.job)
+    }
+
+    @Test func aSwapMovesTheReaderWithItsPane() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, helper) = try await running(fixture, mac)
+
+        #expect(try await fixture.dispatch(.sessionSwap).ok)
+        mac.disconnect()
+        try helper.report(.canceled)
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        let again = try #require(requests(next).last)
+        #expect(fixture.session.remoteOverlays.slot(.left)?.job == again.job)
+        #expect(fixture.session.remoteOverlays.slot(.right) == nil)
+    }
+
+    @Test func aLonePrimaryThatExitsKeepsNoJob() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, helper) = try await running(fixture, mac, pane: nil)
+
+        fixture.headless.paneExited(.left, of: fixture.session, in: fixture.store)
+        try helper.report(.canceled)
+
+        #expect(fixture.headless.respawns.isEmpty)
+    }
+
+    /// A presenter whose stream backs up on an overlay request, so the hub drops it as stalled.
+    private final class Stalling: PresentationSink {
+        var generation = 0
+        func offer(_ frame: PresentationFrame) -> Bool {
+            generation = frame.gen
+            if case .overlayRequest = frame.body { return false }
+            return true
+        }
+        func close(_: PresentationHub.CloseReason) {}
+    }
+
+    private func stalling(_ fixture: HeadlessActionFixture) throws {
+        let hub = fixture.headless.hub
+        let sink = Stalling()
+        let id = try hub.subscribe(session: fixture.session.id, hello: PresentationHello(version: 1, kinds: ["forward"], mode: .presenter),
+                                   sink: sink) { PresentationSnapshot(status: nil, hud: nil) }
+        hub.receive(PresentationFrame(gen: sink.generation, rev: 0, body: .presenterAcquire), from: id)
+    }
+
+    @Test func anOpenWhoseRequestStallsThePresenterOpensAgainForTheNext() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        try stalling(fixture)
+        #expect(fixture.headless.hub.presenter(of: fixture.session.id) != nil)
+        _ = try fixture.split()
+
+        #expect(try await fixture.dispatch(.sessionOverlayOpen) {
+            $0.command = "agterm-chat-reader"
+            $0.pane = "right"
+            $0.respawn = true
+        }.ok)
+        #expect(fixture.headless.hub.presenter(of: fixture.session.id) == nil)
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        #expect(requests(next).count == 1)
+    }
+
+    @Test func aReopenThatStallsThePresenterKeepsEveryJobForTheNext() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let asleep = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, right) = try await running(fixture, asleep, command: "right-reader")
+        let (_, left) = try await running(fixture, asleep, pane: "left", command: "left-reader")
+        asleep.disconnect()
+        try right.report(.canceled)
+        try left.report(.canceled)
+
+        try stalling(fixture)
+        #expect(fixture.headless.hub.presenter(of: fixture.session.id) == nil)
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        #expect(Set(requests(next).compactMap { command(fixture, $0) }) == ["left-reader", "right-reader"])
+    }
+
+    @Test func aPlainOpenOnTheSlotDropsTheJobWaitingThere() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, reader) = try await running(fixture, mac)
+        try reader.report(.canceled)
+        let (_, plain) = try await running(fixture, mac, respawn: false, command: "top")
+        try plain.report(.exited(0))
+
+        mac.disconnect()
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        #expect(requests(next).isEmpty)
     }
 }

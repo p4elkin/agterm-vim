@@ -100,7 +100,8 @@ is the `.claude/rules` file that owns the design.
 - **Pooled ssh per host** — a remote row's pane attaches, stream, overlay jobs and reconnect probe share agterm's
   own masters, eight channels each (`SshHostPools`). `.claude/rules/control-api.md`, Remote sessions.
 - **`--respawn` program overlays** — on the headless origin, `session overlay open COMMAND --respawn` opens again for
-  the next presenter when the Mac showing it lost its link (a laptop that slept); a close or its own exit ends it.
+  the next presenter when the Mac showing it lost its link (a laptop that slept) or gave up the role; a close or its
+  own exit ends it.
   `.claude/rules/headless-origin.md`, Program overlays.
 - **Page drafts** — `session overlay draft` keeps what a page has typed so far, and its server's
   `/<token>/.agterm/draft` does the same for a served page; a close then ends the page `dismissed` with that value,

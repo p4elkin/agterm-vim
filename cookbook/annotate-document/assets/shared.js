@@ -51,9 +51,19 @@ const save = () => {
 // as functions: a save can run before the script reaches the result builders, which are read only when the timer fires.
 // An agterm without drafts refuses the command or answers 404, which leaves the page as it is.
 var draftTimer = null;
-function sendDraft(value) {
+// posts go one at a time, so an older draft never lands after a newer one, Cancel's empty one included
+var draftChain = Promise.resolve();
+var draftKept = false;
+function postDraft(value) {
   if (bridged()) return agterm.request('session.overlay.draft', {args: {value}});
-  return fetch('/' + location.pathname.split('/')[1] + '/.agterm/draft', {method: 'POST', body: value});
+  return fetch('/' + location.pathname.split('/')[1] + '/.agterm/draft', {method: 'POST', body: value}).then((res) => {
+    if (!res.ok) throw new Error('draft failed: ' + res.status + ' ' + res.statusText);
+  });
+}
+function sendDraft(value) {
+  const sent = draftChain.then(() => postDraft(value)).then(() => { draftKept = value !== ''; });
+  draftChain = sent.catch(() => {});
+  return sent;
 }
 function draftValue() {
   if (!notes.size && !agentNotes.some(hasAnswer)) return '';
@@ -400,10 +410,10 @@ const cancel = () => {
     cancelArmed = setTimeout(disarmCancel, 3000);
     return;
   }
-  clearSaved();
   clearTimeout(draftTimer);
-  // a cancel discards: the kept draft goes first, or the close would hand it back
-  sendDraft('').catch(() => {}).then(() => endPage('close')).then(() => closeUnbridged('Cancelled.')).catch(showError);
+  // a cancel discards: the kept draft goes first, or the close would hand it back; the page stays open while it cannot
+  sendDraft('').catch((e) => { if (draftKept) throw e; }).then(clearSaved)
+    .then(() => endPage('close')).then(() => closeUnbridged('Cancelled.')).catch(showError);
 };
 
 // one popup serves the heading list, the note list and the inbox; a source supplies {label, text, level, go} items,

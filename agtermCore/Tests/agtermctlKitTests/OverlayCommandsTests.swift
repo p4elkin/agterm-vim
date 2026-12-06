@@ -528,6 +528,7 @@ struct OverlayCommandsTests {
         #expect(try request(["session", "overlay", "open", "reader", "--respawn", "--pane", "right"]).args?.respawn == true)
         #expect(try request(["session", "overlay", "open", "reader"]).args?.respawn == nil)
         #expect(rejects(["session", "overlay", "open", "--html", "/tmp/a.html", "--respawn"]))
+        #expect(rejects(["session", "overlay", "open", "--rebased", "--respawn"]))
     }
 
     @Test func submitSendsTheValuePaneAndTarget() throws {

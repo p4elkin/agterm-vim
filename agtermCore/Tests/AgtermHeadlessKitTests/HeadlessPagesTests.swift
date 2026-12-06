@@ -196,6 +196,23 @@ struct HeadlessPagesTests {
         #expect(pages.draft(token: token, value: "late") == .alreadySubmitted)
     }
 
+    @Test func aSubmittedPageLeavesNoPlaceInTheDraftLimit() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let kept = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: kept, page: "kept")
+        #expect(pages.draft(token: kept, value: "typed") == .recorded)
+
+        for index in 0..<HeadlessPages.limit {
+            let other = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+            pages.bind(token: other, page: "page-\(index)")
+            #expect(pages.draft(token: other, value: "x") == .recorded)
+            #expect(pages.submit(token: other, value: "done") == .recorded)
+        }
+
+        #expect(pages.draftValue(page: "kept") == "typed")
+    }
+
     @Test func aSubmitOutlivesItsSessionAndItsToken() throws {
         let folder = try Folder()
         let pages = HeadlessPages()
@@ -368,7 +385,8 @@ struct HeadlessPagesTests {
         #expect(presenter.forwards.count == 1)
     }
 
-    @Test func aServedPageTheMacDismissedAnswersWithItsDraft() async throws {
+    @Test(arguments: [false, true])
+    func aServedPageTheMacDismissedAnswersWithItsDraftOrASubmitThatCrossedThePoll(_ submitDuringPoll: Bool) async throws {
         let folder = try Folder()
         let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
         defer { fixture.cleanUp() }
@@ -388,9 +406,12 @@ struct HeadlessPagesTests {
 
         let result = Task { await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: "page-1"))) }
         for _ in 0..<200 where presenter.forwards.count < 2 { await Task.yield() }
+        if submitDuringPoll { #expect(fixture.headless.pages.submit(token: token, value: "final") == .recorded) }
         presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed))), to: 1)
 
-        #expect(await result.value.result?.pageOutcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed, value: "typed"))
+        let expected = submitDuringPoll ? ControlHtmlPageOutcome(pageID: "page-1", outcome: .submitted, value: "final")
+            : ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed, value: "typed")
+        #expect(await result.value.result?.pageOutcome == expected)
     }
 
     @Test func aFailedForwardUnpublishesThePage() async throws {

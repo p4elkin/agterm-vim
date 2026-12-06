@@ -840,6 +840,8 @@ html, body { overflow: hidden; }
     } catch (e) { /* storage is optional */ }
     for (const k of notes.keys()) renderNote(k);
     updateCount();
+    // a reload restores saved notes; posting them again tells Cancel whether this agterm keeps a draft
+    if (notes.size || answers.size) scheduleDraft();
     // notes appear, close and toggle through the float layer's markup; class is the only attribute that moves them
     new MutationObserver(schedule).observe(floatEl, {childList: true, subtree: true, attributeFilter: ['class']});
     const ro = new ResizeObserver(schedule);

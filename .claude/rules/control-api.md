@@ -270,12 +270,14 @@ renumbering. Do not reintroduce a count anywhere.
   "Conversation bookmarks" below)
 - `rebased.mirror.list`, `.prune` (fork only, see "Rebased mirrors" below and [[rebased-overlay]])
 - `session.sleep`, `session.wake` (fork only, see "Sleeping remote rows" below)
+- `session.overlay.draft` (fork only, see `HtmlPageOutcomes` below and [[headless-origin]]'s `--html` pages), with
+  the fork-only `session.overlay.open --respawn` ([[headless-origin]], Program overlays)
 
 `session.pairing`, `overlay-redirect.toggle`, `session.mark` and the `session.bookmark` family exist
 only on this fork and are listed here alone — see "Left out on purpose" in [[overlay-redirect]] for why
 the bundled skill, `site/commands.html` and `README.md` leave them out.
-The `rebased.mirror` family and `session.sleep` / `.wake` are the exception: they are in the bundled skill,
-as `--rebased` already is, and stay out of `site/commands.html` and `README.md`.
+The `rebased.mirror` family, `session.sleep` / `.wake`, `session.overlay.draft` and `--respawn` are the exception: they
+are in the bundled skill, as `--rebased` already is, and stay out of `site/commands.html` and `README.md`.
 The synchronization contract below applies to upstream commands.
 
 `terminfo install` is a CLI-only command with no protocol counterpart, one of the local-only exemptions from the
@@ -1260,6 +1262,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   on a page reads it after the page and its session are gone. A successful open registers `pending`;
   `session.overlay.submit` records `submitted` before closing; `HtmlOverlayReleases.release` records
   `dismissed` for a page still pending, before `onRelease`, which the registry keeps sole ownership of.
+  `session.overlay.draft` (fork only) keeps a pending page's typed-so-far value, which that `dismissed` carries as
+  its `value`. That is its only read-back, a deliberate exemption: a draft is meant for a page that closes unsubmitted.
   A soft close stays pending through the grace period. The open reply carries `pageID` and tree
   `htmlOverlays` nodes carry `id`; `session.overlay.result --page` reads the outcome, and the CLI's
   `--html --block` polls it with pick's exit codes.

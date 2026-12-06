@@ -657,6 +657,7 @@ extension Session.Overlay.Open {
             }
         }
         if let file, RebasedFileTarget(spec: file) == nil { throw ValidationError("invalid --file target") }
+        if respawn { throw ValidationError(OverlayRespawnError.needsCommand) }
         if command != nil || html != nil || url != nil || image != nil || companion || page || wait || block || javascript || navigation
             || chromeless || persistent || browse || backgroundColor != nil {
             throw ValidationError("--rebased cannot be combined with COMMAND, page, wait, block, or background options")
@@ -863,7 +864,7 @@ extension Session {
                     throw ValidationError("\(rowFlag) is full size: it takes no --pane, --size-percent, --width or --height")
                 }
                 if block && wait { throw ValidationError("--block cannot be combined with --wait") }
-                if respawn, command == nil || rebased { throw ValidationError(OverlayRespawnError.needsCommand) }
+                if respawn, command == nil { throw ValidationError(OverlayRespawnError.needsCommand) }
                 if [command, html, url, image, markdown, text, pdf].compactMap({ $0 }).count != 1 {
                     throw ValidationError("provide exactly one of COMMAND, --html, --url, --image, --markdown, --text or --pdf")
                 }

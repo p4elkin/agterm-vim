@@ -27,7 +27,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public let follow: Bool
     /// The pane to cover, nil for the session-wide overlay. A pane overlay is always full, so this and
     /// `sizePercent` are mutually exclusive (rejected in the dispatcher).
-    public let pane: OverlayPane?
+    public var pane: OverlayPane?
     /// The two-phase resolved re-send (see `ControlArgs.resolved`): true only on `agtermctl`'s second,
     /// already-wrapped request. The host must skip the redirect decision and open plainly when this is true.
     public let resolved: Bool

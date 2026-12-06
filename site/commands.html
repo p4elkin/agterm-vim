@@ -2341,12 +2341,11 @@
 
             <div style="background: #22272b; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 11px; padding: 18px 20px; margin-bottom: 12px">
               <div style="font-family: &quot;JetBrains Mono&quot;, monospace; font-size: 13.5px; color: #6d82f3; line-height: 1.6; word-break: break-word">
-                agtermctl session overlay open &lt;command&gt; [--cwd DIR] [--wait] [--respawn] [--block] [--size-percent N [--width PT] [--height PT]]
+                agtermctl session overlay open &lt;command&gt; [--cwd DIR] [--wait] [--block] [--size-percent N [--width PT] [--height PT]]
                 [--background-color #rrggbb] [--follow] [--pane left|right] [--target T] [--window W]
               </div>
               <div style="font-family: &quot;JetBrains Mono&quot;, monospace; font-size: 11.5px; color: #6b727a; margin-top: 6px">session.overlay.open</div>
               <p style="font-size: 15px; line-height: 1.65; color: #cbc6bc; margin: 10px 0 0">
-                On a headless origin, <span style="font-family: &quot;JetBrains Mono&quot;, monospace">--respawn</span> opens the program again for the next presenting Mac when the one showing it loses its link, as a laptop that slept does; a close or the program's own exit ends it.
                 Full-size by default, hiding the session;
                 <span style="font-family: &quot;JetBrains Mono&quot;, monospace; white-space: nowrap">--size-percent N</span> (1–100) makes it a floating
                 framed panel with the session visible behind. A percent outside that range is an error.
@@ -2770,16 +2769,6 @@
               <div style="font-family: &quot;JetBrains Mono&quot;, monospace; font-size: 11.5px; color: #6b727a; margin-top: 6px">session.overlay.submit</div>
               <p style="font-size: 15px; line-height: 1.65; color: #cbc6bc; margin: 10px 0 0">
                 Answer an HTML overlay with TEXT and close it, as its own <span style="font-family: &quot;JetBrains Mono&quot;, monospace">data-agterm=&quot;session.overlay.submit&quot;</span> button does. An empty value is a real answer. A caller waiting in <span style="font-family: &quot;JetBrains Mono&quot;, monospace; white-space: nowrap">open --html --block</span> prints the outcome JSON carrying it and exits 0. Errors <span style="font-family: &quot;JetBrains Mono&quot;, monospace; white-space: nowrap">no overlay</span> and <span style="font-family: &quot;JetBrains Mono&quot;, monospace; white-space: nowrap">the overlay is not an html page</span>, and on the presenting Mac, for a page shown there for another Mac, <span style="font-family: &quot;JetBrains Mono&quot;, monospace; white-space: nowrap">submit on the Mac that opened the page</span>, leaving the page open.
-              </p>
-            </div>
-
-            <div style="background: #22272b; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 11px; padding: 18px 20px; margin-bottom: 12px">
-              <div style="font-family: &quot;JetBrains Mono&quot;, monospace; font-size: 13.5px; color: #6d82f3; line-height: 1.6; word-break: break-word">
-                agtermctl session overlay draft --value TEXT [--pane left|right] [--target T] [--window W]
-              </div>
-              <div style="font-family: &quot;JetBrains Mono&quot;, monospace; font-size: 11.5px; color: #6b727a; margin-top: 6px">session.overlay.draft</div>
-              <p style="font-size: 15px; line-height: 1.65; color: #cbc6bc; margin: 10px 0 0">
-                Keep TEXT as an HTML overlay's draft and leave it open. A close then ends the page <span style="font-family: &quot;JetBrains Mono&quot;, monospace">dismissed</span> with the draft as its value, so a webrev page closed without Submit still hands back its notes. An empty TEXT drops the draft, and a submit replaces it.
               </p>
             </div>
 

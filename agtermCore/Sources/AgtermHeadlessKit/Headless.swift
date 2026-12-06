@@ -98,6 +98,7 @@ public final class Headless {
             self?.forwarder.presenterGone(session: id)
             guard let self, let session = self.library.store(forSession: id)?.session(withID: id) else { return }
             for slot in session.remoteOverlays.slots {
+                respawns.handOn(job: slot.job)
                 hub.sendToPresenter(.overlayClose(PresentationOverlayChange(job: slot.job)), session: id)
             }
             guard let ask = session.askPending, let owner = session.askRemoteOwner else { return }
@@ -299,15 +300,21 @@ public final class Headless {
     /// Kills every pane's daemon, then closes the session. A failed kill does not keep the session: the model is
     /// the only claim on the daemon, so a survivor shows in `zmx list` as unclaimed.
     func closeSession(_ session: Session, in store: AppStore) {
-        respawns.forget(session: session.id)
         for pane in [session.paneIdentity] + [session.splitPaneIdentity].compactMap({ $0 }) {
             _ = zmx(["kill", ZmxSupport.daemonName(for: pane), "--force"])
         }
-        store.closeSession(session.id)
+        dropSession(session.id, in: store)
         persist(store)
-        streams.closeStreams(session: session.id)
-        forwarder.forget(session: session.id)
-        pages.forget(session: session.id)
+    }
+
+    /// Closes the session in its store and drops what this origin keeps for it beside the store. Its respawns go
+    /// first: the store's close cancels its jobs.
+    private func dropSession(_ id: UUID, in store: AppStore) {
+        respawns.forget(session: id)
+        store.closeSession(id)
+        streams.closeStreams(session: id)
+        forwarder.forget(session: id)
+        pages.forget(session: id)
     }
 
     enum PageServing: Equatable {
@@ -357,16 +364,16 @@ public final class Headless {
     /// Closes one pane whose daemon is gone: the split collapses, a primary with a split promotes it, and a lone
     /// primary closes the session.
     func paneExited(_ pane: ZmxPaneRole, of session: Session, in store: AppStore) {
+        // the respawns move first: the store's close cancels the pane's job
         switch pane {
         case .right:
+            respawns.forget(session: session.id, pane: .right)
             store.closeSplit(session.id)
         case .left where session.hasSplit:
+            respawns.promoteRight(session: session.id)
             store.closePrimaryPane(session.id)
         case .left:
-            store.closeSession(session.id)
-            streams.closeStreams(session: session.id)
-            forwarder.forget(session: session.id)
-            pages.forget(session: session.id)
+            dropSession(session.id, in: store)
         case .scratch:
             return
         }

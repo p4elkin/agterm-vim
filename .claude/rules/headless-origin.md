@@ -93,7 +93,8 @@ publishes the file's folder (or `--cwd`) in `HeadlessPages` under a random token
 - `POST /<token>/.agterm/draft` keeps what the page has typed so far, replaced by each post and dropped by an empty
   one or the submit (409 after it). The Mac never sees it, so a `dismissed` the forward answers for that page is
   given the draft as its `value` here (`HeadlessActions.withDraft`). On a Mac row the same draft is
-  `session.overlay.draft` (`HtmlPageOutcomes.draft`), which `settle` carries across Macs.
+  `session.overlay.draft` (`HtmlPageOutcomes.draft`), which `settle` carries across Macs. A submit that lands while
+  the poll is forwarded answers `submitted` there too.
 - The page is plain http, which ATS blocks for a Tailscale name or a `100.x` address: `NSAllowsLocalNetworking`
   covers only unqualified names, `.local` and private IP literals. `agterm/Info.plist` therefore exempts `ts.net`
   and its subdomains (`NSExceptionAllowsInsecureHTTPLoads`); a page host outside `ts.net` fails to load.
@@ -127,11 +128,20 @@ A program overlay takes the Mac origin's job path ([[control-api]], Remote sessi
   in either order. That report is the only thing telling a close on the Mac from a lost link: a sleeping Mac's
   generation goes stale and its reconnect gets a new one, so its surface's late close never matches the owner.
   While the owner still presents, a cancelled job waits for a presenter change (`onPresenterChanged`), since that
-  owner's close may still be on its way. A close on the origin forgets the slot, and a program's own exit or a
-  launch failure ends it. A job's ssh killed under a live stream reports its close, so it does not reopen.
-  A closed session drops its jobs (`Headless.closeSession`). Read-back: the tree's `remoteOverlays` node shows a
-  respawned job like any other, with a new `job`; a job waiting for a presenter shows no node, and nothing marks
-  an open as `--respawn`, since it changes only what a lost link does later.
+  owner's close may still be on its way. A job ending under a newer presenter opens again on its own slot only.
+  A presenter change closes every slot on the departing presenter (`onPresenterWillChange`); those jobs are marked
+  handed on, so on a `presenter.take` the old Mac's echoed `overlayClosed` is ignored and the job reopens on the
+  new presenter in either frame order.
+  A close on the origin forgets the slot, a waiting job included (`respond(to:)` counts it as held, so the close is
+  served, not forwarded), and so does any later open there. A program's own exit or a launch failure ends it.
+  A job's ssh killed under a live stream reports its close, so it does not reopen.
+  Pane changes follow `remoteOverlays`: a split close forgets the right pane's job, a primary close forgets the left
+  one and moves the right one left, a swap swaps them, and a session closing (`Headless.dropSession`) drops all.
+  An open whose request drops a stalled presenter ends the job before it is armed, so the arm re-reads it; a reopen
+  that finds no presenter waits again (`park`).
+  Read-back: the tree's `remoteOverlays` node shows a respawned job like any other, with a new `job`; a job waiting
+  for a presenter shows no node, and nothing marks an open as `--respawn`, since it changes only what a lost link
+  does later.
 
 ## The zmx runner
 

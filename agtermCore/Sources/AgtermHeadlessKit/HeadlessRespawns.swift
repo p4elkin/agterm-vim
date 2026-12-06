@@ -7,7 +7,8 @@ import Foundation
 /// program. A close on the Mac also ends in a cancel, but that Mac reports its close with `overlayClosed` under the
 /// generation the job was handed to, which a lost link cannot: the hub drops that generation once it goes stale, and
 /// a reconnect gets a new one. So a cancel is a lost link unless the job's own presenter reported the close, in either
-/// order. A program's own exit or a close asked of this origin ends it for good.
+/// order. A close this origin sent to a presenter giving up the role hands the job on, its echo notwithstanding.
+/// A program's own exit or a close asked of this origin ends it for good.
 struct OverlayRespawns {
     struct Slot: Hashable {
         let session: UUID
@@ -16,28 +17,32 @@ struct OverlayRespawns {
 
     struct Entry: Equatable {
         let job: String
-        let options: ControlSessionOverlayOpenOptions
+        var options: ControlSessionOverlayOpenOptions
         /// The presenter the job was handed to, recorded when it ends.
         var owner: Int?
         var viewerClosed = false
+        /// This origin closed it on a presenter giving up the role, so that presenter's `overlayClosed` is an echo.
+        var handedOn = false
     }
 
     private var armed: [String: (slot: Slot, entry: Entry)] = [:]
     private var lost: [Slot: Entry] = [:]
 
     mutating func arm(job: String, session: UUID, options: ControlSessionOverlayOpenOptions) {
-        let slot = Slot(session: session, pane: options.pane)
-        lost[slot] = nil
-        armed[job] = (slot, Entry(job: job, options: options))
+        armed[job] = (Slot(session: session, pane: options.pane), Entry(job: job, options: options))
     }
+
+    mutating func handOn(job: String) { armed[job]?.entry.handedOn = true }
 
     /// The presenter `sender` closed its surface for `job`, whose live slot was handed to `owner` (nil once it ended).
     mutating func viewerClosed(job: String, sender: Int, owner: Int?) {
-        if owner == sender, armed[job] != nil { armed[job]?.entry.viewerClosed = true }
-        if let found = lost.first(where: { $0.value.job == job && $0.value.owner == sender }) { lost[found.key] = nil }
+        if owner == sender, armed[job]?.entry.handedOn == false { armed[job]?.entry.viewerClosed = true }
+        if let found = lost.first(where: { $0.value.job == job && $0.value.owner == sender && !$0.value.handedOn }) {
+            lost[found.key] = nil
+        }
     }
 
-    /// A close asked of this origin: nothing on the slot opens again.
+    /// A close or a new open on the slot: nothing kept for it opens again.
     mutating func forget(session: UUID, pane: OverlayPane?) {
         let slot = Slot(session: session, pane: pane)
         armed = armed.filter { $0.value.slot != slot }
@@ -50,19 +55,46 @@ struct OverlayRespawns {
         lost = lost.filter { $0.key.session != session }
     }
 
+    /// The primary pane closed and the split took its place.
+    mutating func promoteRight(session: UUID) {
+        forget(session: session, pane: .left)
+        movePanes(of: session) { _ in .left }
+    }
+
+    mutating func swapPanes(session: UUID) {
+        movePanes(of: session) { $0 == .left ? .right : .left }
+    }
+
+    private mutating func movePanes(of session: UUID, _ move: (OverlayPane) -> OverlayPane) {
+        for (job, value) in armed where value.slot.session == session {
+            guard let pane = value.slot.pane.map(move) else { continue }
+            var entry = value.entry
+            entry.options.pane = pane
+            armed[job] = (Slot(session: session, pane: pane), entry)
+        }
+        let moving = lost.filter { $0.key.session == session && $0.key.pane != nil }
+        for slot in moving.keys { lost[slot] = nil }
+        for (slot, var entry) in moving {
+            guard let pane = slot.pane.map(move) else { continue }
+            entry.options.pane = pane
+            lost[Slot(session: session, pane: pane)] = entry
+        }
+    }
+
     var isEmpty: Bool { armed.isEmpty && lost.isEmpty }
 
-    /// Records how an armed job ended; true when it lost its link and waits to open again.
-    mutating func finished(_ job: OverlayJob) -> Bool {
+    /// Records how an armed job ended; its slot, which a swap may have moved, when it lost its link and waits to open
+    /// again.
+    mutating func finished(_ job: OverlayJob) -> Slot? {
         guard var (slot, entry) = armed.removeValue(forKey: job.id), !entry.viewerClosed,
-              case .finished(let outcome) = job.state else { return false }
+              case .finished(let outcome) = job.state else { return nil }
         switch outcome {
         case .canceled, .unknown:
             entry.owner = job.owner
             lost[slot] = entry
-            return true
+            return slot
         case .exited, .launchFailed:
-            return false
+            return nil
         }
     }
 
@@ -72,7 +104,9 @@ struct OverlayRespawns {
         return slots.compactMap { lost.removeValue(forKey: $0) }
     }
 
-    /// Puts back a job that could not open again for want of a presenter.
+    mutating func take(_ slot: Slot) -> [Entry] { lost.removeValue(forKey: slot).map { [$0] } ?? [] }
+
+    /// Puts back a job whose open found no presenter: an earlier reopen in the same pass can drop a stalled one.
     mutating func park(_ entry: Entry, session: UUID) {
         lost[Slot(session: session, pane: entry.options.pane)] = entry
     }
@@ -90,19 +124,27 @@ extension Headless {
         let result = store.openRemoteOverlay(session.id, options: options, context: context, requireFollower: false)
         guard case .opened(let job) = result else { return result }
         scheduleOverlayJobExpiry(after: OverlayJobs.launchWindow)
-        if options.respawn { respawns.arm(job: job, session: session.id, options: options) }
+        respawns.forget(session: session.id, pane: options.pane)
+        guard options.respawn else { return result }
+        respawns.arm(job: job, session: session.id, options: options)
+        // the request can drop a stalled presenter, which cancels the job before it was armed
+        if let ended = overlayJobs.job(job), case .finished = ended.state { overlayJobFinished(ended) }
         return result
     }
 
     /// A job that lost its link opens again at once when a newer presenter holds the session. While the one it was
     /// handed to still holds it, that presenter's own close may be on its way, so the job waits for the next one.
+    /// Only its own slot opens: a job waiting on another slot may still be waiting for the current presenter's close.
     func overlayJobFinished(_ job: OverlayJob) {
-        guard respawns.finished(job), let presenter = hub.presenter(of: job.session), presenter != job.owner else { return }
-        reopenLostOverlays(session: job.session)
+        guard let slot = respawns.finished(job), let presenter = hub.presenter(of: job.session), presenter != job.owner else { return }
+        reopen(respawns.take(slot), session: job.session)
     }
 
     func reopenLostOverlays(session id: UUID) {
-        let entries = respawns.take(session: id)
+        reopen(respawns.take(session: id), session: id)
+    }
+
+    private func reopen(_ entries: [OverlayRespawns.Entry], session id: UUID) {
         guard !entries.isEmpty, let (store, session) = resolve(id.uuidString) else { return }
         for entry in entries where openProgramOverlay(session, in: store, options: entry.options) == .notPresented {
             respawns.park(entry, session: id)

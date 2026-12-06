@@ -792,9 +792,9 @@ struct RemotePresentationStateTests {
 
     static let runJob = "ssh -tt buildbox run-job j1"
 
-    private func overlay(pane: PresentationPane? = nil, size: Int? = nil, points: OverlayPointSize = OverlayPointSize(),
+    private func overlay(job: String = "j1", pane: PresentationPane? = nil, size: Int? = nil, points: OverlayPointSize = OverlayPointSize(),
                          wait: Bool = false, follow: Bool = false) -> PresentationOverlay {
-        PresentationOverlay(job: "j1", pane: pane, sizePercent: size, points: points, backgroundColor: "#102030", follow: follow,
+        PresentationOverlay(job: job, pane: pane, sizePercent: size, points: points, backgroundColor: "#102030", follow: follow,
                             wait: wait)
     }
 
@@ -1004,6 +1004,32 @@ struct RemotePresentationStateTests {
         #expect(closed.jobs == ["j1"])
         #expect(session.overlayReplicas.isEmpty)
         #expect(paneReplica ? session.overlayCommand == "top" : session.paneOverlay(.right)?.command == "top")
+    }
+
+    @Test(arguments: [false, true])
+    func anOverlayCutOffFromItsStreamGivesItsSlotToTheOriginsNextJob(_ paneReplica: Bool) throws {
+        let (store, session) = try attached()
+        store.setRemoteConnection(.connected, forSession: session.id)
+        let closed = Closed()
+        let pane: PresentationPane? = paneReplica ? .identity(Self.remoteRight) : nil
+        show(overlay(pane: pane), in: store, session, closed: closed)
+        store.setRemoteConnection(.failed("exit 255"), forSession: session.id)
+        store.setRemoteConnection(.connected, forSession: session.id)
+
+        #expect(show(overlay(job: "j2", pane: pane), in: store, session, closed: closed))
+
+        #expect(closed.jobs == ["j1"])
+        #expect(session.overlayReplicas.map(\.replica.job) == ["j2"])
+        #expect(session.overlayReplicas.first?.replica.orphaned == false)
+    }
+
+    @Test func aLiveOverlayStillRefusesTheOriginsNextJob() throws {
+        let (store, session) = try attached()
+        store.setRemoteConnection(.connected, forSession: session.id)
+        show(overlay(), in: store, session)
+
+        #expect(!show(overlay(job: "j2"), in: store, session))
+        #expect(session.overlayReplica?.job == "j1")
     }
 
     @Test func aRunningOverlayCutOffFromItsStreamStillTakesTheOriginsClose() throws {

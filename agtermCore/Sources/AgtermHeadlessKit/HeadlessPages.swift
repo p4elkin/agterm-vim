@@ -105,6 +105,7 @@ public final class HeadlessPages: @unchecked Sendable {
         entries[token]?.submitted = true
         submissions[page] = value
         drafts[page] = nil
+        draftOrder.removeAll { $0 == page }
         submissionOrder.append(page)
         if submissionOrder.count > Self.limit { submissions[submissionOrder.removeFirst()] = nil }
         return .recorded

@@ -27,7 +27,8 @@ publishes an empty body with only a warning on stderr.
 - A webrev page opened from a headless Linux session now submits and cancels: the server records the answer
   and the page closes itself. Before, its Submit and Cancel buttons did nothing there.
 - `session overlay open COMMAND --respawn` on a headless Linux session opens the program again when the Mac showing
-  it comes back after losing its link, for example after the laptop slept. Before, the overlay was gone for good.
+  it comes back after losing its link, for example after the laptop slept, and on the Mac that takes the session
+  over. Before, the overlay was gone for good.
 - Closing a webrev page without Submit keeps what you typed: the page saves a draft as you go, and webrev returns it
   as a partial answer (exit 3). Cancel still discards. `session overlay draft` keeps a draft by hand.
 

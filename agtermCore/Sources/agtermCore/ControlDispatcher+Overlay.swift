@@ -1,7 +1,6 @@
 import Foundation
 
 extension ControlDispatcher {
-    /// Validates the overlay commands before the host resolves the session or touches its slots.
     /// `session.overlay.submit` answers the page with `value` and closes it; `session.overlay.draft` keeps it open.
     private func dispatchSessionOverlayPageValue(_ request: ControlRequest) -> ControlResponse {
         let draft = request.cmd == .sessionOverlayDraft
@@ -16,6 +15,7 @@ extension ControlDispatcher {
         }
     }
 
+    /// Validates the overlay commands before the host resolves the session or touches its slots.
     func dispatchSessionOverlayCommand(_ request: ControlRequest) -> ControlResponse {
         switch request.cmd {
         case .sessionOverlayOpen:

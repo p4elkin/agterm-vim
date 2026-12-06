@@ -11,7 +11,8 @@ Usage:
     webrev.py render FILE OUT [--notes NOTES] [--render]        write the page without opening it
 
 Exit codes: 0 submitted (stdout holds annotations, empty when none; with --notes a JSON object whose lists are
-empty when none), 2 dismissed, 1 error or pending.
+empty when none), 3 closed without Submit with a draft (stdout holds it, in the submitted form), 2 dismissed,
+1 error or pending.
 """
 
 from __future__ import annotations
@@ -673,7 +674,8 @@ def exit_for(state: str, text: str) -> int:
 
 
 def write_backup(path: Path, state: str, text: str) -> None:
-    """Write an outcome to the backup file: annotations as-is, otherwise a "pending <id>" or "dismissed" line.
+    """Write an outcome to the backup file: annotations as-is, a draft after a "partial" line, otherwise a
+    "pending <id>" or "dismissed" line.
 
     Annotations always start with "## " or are empty, and a --notes result is a JSON object starting with "{",
     so the forms cannot be mistaken for each other.

@@ -257,10 +257,17 @@ extension AppStore {
         guard let session = session(withID: id), session.remotePresentation != nil else { return false }
         var pane: OverlayPane?
         if overlay.pane != nil {
-            guard let role = localPane(overlay.pane, in: session),
-                  openPaneOverlay(id, pane: role, command: command, wait: overlay.wait,
-                                  backgroundColor: overlay.backgroundColor) == nil else { return false }
+            guard let role = localPane(overlay.pane, in: session) else { return false }
             pane = role
+        }
+        // a replica cut off from its stream holds the slot until its job ssh notices the dead link; the origin's
+        // next job replaces it
+        if let orphan = session.overlayReplicas.first(where: { $0.pane == pane })?.replica, orphan.orphaned {
+            closeReplicaOverlay(orphan.job, forSession: id)
+        }
+        if let pane {
+            guard openPaneOverlay(id, pane: pane, command: command, wait: overlay.wait,
+                                  backgroundColor: overlay.backgroundColor) == nil else { return false }
         } else {
             guard openOverlay(id, command: command, wait: overlay.wait, sizePercent: overlay.sizePercent,
                               points: overlay.points,
