@@ -113,9 +113,7 @@ struct OverlayRespawns {
 
     mutating func take(_ slot: Slot) -> [Entry] { lost.removeValue(forKey: slot).map { [$0] } ?? [] }
 
-    /// Puts back a job whose open found no presenter: an earlier reopen in the same pass can drop a stalled one, and on
-    /// this origin, which holds no job for a presenter to come, the next open is then refused. A job that came to wait
-    /// on the slot meanwhile stays.
+    /// Puts a waiting job back after an open that did not happen; a job that came to wait on the slot meanwhile stays.
     mutating func park(_ entry: Entry, session: UUID) {
         let slot = Slot(session: session, pane: entry.options.pane)
         if lost[slot] == nil { lost[slot] = entry }
@@ -161,9 +159,22 @@ extension Headless {
         reopen(respawns.take(slot), session: job.session)
     }
 
-    /// A page or a Rebased view the presenting Mac opened on the slot replaces the job waiting there.
-    func overlayOpened(session: UUID, pane: OverlayPane?) {
-        _ = respawns.take(OverlayRespawns.Slot(session: session, pane: pane))
+    /// Whether this origin holds a program overlay job on the slot: one with a slot, or a `--respawn` job waiting there.
+    func holdsOverlayJob(session: Session, pane: OverlayPane?) -> Bool {
+        session.remoteOverlays.slot(pane) != nil || respawns.isWaiting(session: session.id, pane: pane)
+    }
+
+    /// A page or a Rebased view opened on the slot replaces the job waiting there, taken before the forward as a program
+    /// open's is and put back when the open fails.
+    func replacingWaitingJob(session: UUID?, pane: OverlayPane?, _ open: () async -> ControlResponse) async -> ControlResponse {
+        guard let session else { return await open() }
+        let waiting = respawns.take(OverlayRespawns.Slot(session: session, pane: pane))
+        let response = await open()
+        // a session closed during the forward keeps nothing
+        if !response.ok, resolve(session.uuidString) != nil {
+            for entry in waiting { respawns.park(entry, session: session) }
+        }
+        return response
     }
 
     func reopenLostOverlays(session id: UUID) {

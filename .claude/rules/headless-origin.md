@@ -131,16 +131,19 @@ A program overlay takes the Mac origin's job path ([[control-api]], Remote sessi
   generation goes stale and its reconnect gets a new one, so its surface's late close never matches the owner.
   While the owner still presents, a cancelled job waits for a presenter change (`onPresenterChanged`), since that
   owner's close may still be on its way. A job ending under a newer presenter opens again on its own slot only.
-  A presenter change closes every slot on the departing presenter (`onPresenterWillChange`); the jobs that presenter
-  owns are marked handed on, so on a `presenter.take` the old Mac's echoed `overlayClosed` is ignored and the job
-  reopens on the new presenter in either frame order. A handed-on job also reopens when its cancel arrives after
+  A presenter change closes the departing presenter's own slots (`onPresenterWillChange`), each close sent to that
+  presenter by generation, since one that stalls hands the role on before the loop ends; those jobs are marked handed
+  on, so on a `presenter.take` the old Mac's echoed `overlayClosed` is ignored and the job reopens on the new
+  presenter in either frame order. A handed-on job also reopens when its cancel arrives after
   the old presenter took the role back (the taker stalled, left or was taken from), since no close of its own is on
   the way.
-  A close on the origin forgets the slot, a waiting job included (`respond(to:)` counts it as held, so the close is
-  served, not forwarded). Any later open there replaces the waiting job: a program open takes it out before its
-  request goes out, since a presenter that request stalls hands the role on and the next one would reopen it, and
-  puts it back only when the open fails; an `--html`, `--url` or `--rebased` open the Mac answers ok drops it
-  (`Headless.overlayOpened`). A program's own exit or a launch failure ends it.
+  A waiting job counts as held on its slot (`Headless.holdsOverlayJob`): a close or resize there is served, not
+  forwarded, and `result` answers `overlay still running`, so `--block` keeps waiting.
+  A close on the origin forgets the slot, a waiting job included. Any later open there replaces the waiting job: it
+  is taken out before the request goes out, since a presenter that request stalls hands the role on and the next one
+  would reopen it, and put back only when the open fails. A program open does this in `openProgramOverlay`; an
+  `--html`, `--url` or `--rebased` open in `Headless.replacingWaitingJob`, around the forward.
+  A program's own exit or a launch failure ends it.
   A job's ssh killed under a live stream reports its close, so it does not reopen.
   Pane changes follow `remoteOverlays`: a split close forgets the right pane's job, a primary close forgets the left
   one and moves the right one left, a swap swaps them, and a session closing (`Headless.dropSession`) drops all.

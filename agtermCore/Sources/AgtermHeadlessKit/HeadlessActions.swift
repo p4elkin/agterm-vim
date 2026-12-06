@@ -43,7 +43,9 @@ public final class HeadlessActions: ControlActions {
         let session = headless.resolve(request.target)?.1
         let pane = request.args?.pane.flatMap(OverlayPane.init(controlName:))
         if request.cmd == .sessionOverlayOpen, request.args?.rebased != true, let html = request.args?.html {
-            return opened(await openServedPage(request, html: html, session: session?.id), for: request, session: session?.id)
+            return await headless.replacingWaitingJob(session: session?.id, pane: pane) {
+                await openServedPage(request, html: html, session: session?.id)
+            }
         }
         if request.cmd == .sessionOverlayResult, let page = request.args?.page,
            let value = headless.pages.submittedValue(page: page) {
@@ -51,23 +53,17 @@ public final class HeadlessActions: ControlActions {
             return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
                                                                                                        value: value)))
         }
-        // a --respawn job waiting for a presenter has no slot, and only this origin can drop it
-        let waiting = request.cmd == .sessionOverlayClose && session.map { headless.respawns.isWaiting(session: $0.id, pane: pane) } == true
-        switch ForwardPolicy.route(request, holdsJob: session?.remoteOverlays.slot(pane) != nil || waiting) {
+        switch ForwardPolicy.route(request, holdsJob: session.map { headless.holdsOverlayJob(session: $0, pane: pane) } == true) {
+        case .forwarded where request.cmd == .sessionOverlayOpen:
+            return await headless.replacingWaitingJob(session: session?.id, pane: pane) {
+                await headless.forwarder.forward(request, session: session?.id)
+            }
         case .forwarded:
-            let response = await headless.forwarder.forward(request, session: session?.id)
-            return withDraft(opened(response, for: request, session: session?.id), for: request)
+            return withDraft(await headless.forwarder.forward(request, session: session?.id), for: request)
         case .refused(let reason):
             return ControlResponse(ok: false, error: HeadlessCatalog.refusal(request.cmd, reason))
         case .served, .job: return await ControlDispatcher(actions: self).dispatch(request) ?? refuse(request.cmd)
         }
-    }
-
-    /// A page or a Rebased view the presenting Mac opened on a slot replaces the `--respawn` job waiting there.
-    private func opened(_ response: ControlResponse, for request: ControlRequest, session: UUID?) -> ControlResponse {
-        guard request.cmd == .sessionOverlayOpen, response.ok, let session else { return response }
-        headless.overlayOpened(session: session, pane: request.args?.pane.flatMap(OverlayPane.init(controlName:)))
-        return response
     }
 
     /// A served page the Mac answers as dismissed carries the submit or the draft it posted here, which the Mac never
@@ -620,9 +616,9 @@ public final class HeadlessActions: ControlActions {
 
     public func closeSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {
         withSession(target, window: window) { store, session in
-            let waiting = headless.respawns.isWaiting(session: session.id, pane: pane)
+            let held = headless.holdsOverlayJob(session: session, pane: pane)
             headless.respawns.forget(session: session.id, pane: pane)
-            guard store.closeRemoteOverlay(session.id, pane: pane) || waiting else { return ControlResponse(ok: false, error: "no overlay") }
+            guard store.closeRemoteOverlay(session.id, pane: pane) || held else { return ControlResponse(ok: false, error: "no overlay") }
             return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString))
         }
     }
@@ -649,7 +645,9 @@ public final class HeadlessActions: ControlActions {
     /// The remote branch of the Mac's result: no overlay runs on a surface here.
     public func sessionOverlayResult(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {
         withSession(target, window: window) { _, session in
-            if let slot = session.remoteOverlays.slot(pane), !slot.ended {
+            // a held surface whose program ended keeps its slot; a --respawn job waiting there opens again
+            let ended = session.remoteOverlays.slot(pane)?.ended == true && !headless.respawns.isWaiting(session: session.id, pane: pane)
+            if headless.holdsOverlayJob(session: session, pane: pane), !ended {
                 return ControlResponse(ok: false, error: OverlayResultError.stillRunning)
             }
             let exitCode = pane.map { session.paneOverlayExitCode($0) } ?? session.overlayExitCode
