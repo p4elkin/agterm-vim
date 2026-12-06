@@ -62,7 +62,7 @@ struct AppSettingsTests {
     }
 
     @Test func emptySettingsEmitOnlyAlwaysOnDefaults() {
-        #expect(AppSettings().ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings().ghosttyConfigLines() == ["background-blur = 0", "mouse-scroll-multiplier = 3", "right-click-action = paste"])
     }
 
     @Test func configLinesCoverSetFieldsRawNoQuoting() {
@@ -76,7 +76,7 @@ struct AppSettingsTests {
 
     @Test func configLinesOmitUnsetFields() {
         let lines = AppSettings(theme: "Alabaster").ghosttyConfigLines()
-        #expect(lines == ["theme = Alabaster", "mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(lines == ["theme = Alabaster", "background-blur = 0", "mouse-scroll-multiplier = 3", "right-click-action = paste"])
     }
 
     @Test func followingEmitsRawDual() {
@@ -121,7 +121,7 @@ struct AppSettingsTests {
 
     @Test func fractionalFontSizeKeepsDecimal() {
         let lines = AppSettings(fontSize: 13.5).ghosttyConfigLines()
-        #expect(lines == ["font-size = 13.5", "mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(lines == ["font-size = 13.5", "background-blur = 0", "mouse-scroll-multiplier = 3", "right-click-action = paste"])
     }
 
     @Test func backgroundFieldsRoundTrip() throws {
@@ -136,12 +136,12 @@ struct AppSettingsTests {
         #expect(lines.contains("background-blur = 0"))
     }
 
-    @Test func opaqueOrUnsetOpacityEmitsNoBackgroundPins() {
-        // blur needs opacity < 1 to be visible, so a blur with no translucency emits no pins either.
+    @Test func opaqueOrUnsetOpacityPinsOnlyTheRendererBlur() {
+        // a macos-glass blur from ghostty.conf zeroed every surface's background alpha at full opacity.
         for settings in [AppSettings(backgroundOpacity: 1), AppSettings(), AppSettings(backgroundBlur: 40)] {
             let lines = settings.ghosttyConfigLines()
             #expect(!lines.contains("background-opacity = 0"))
-            #expect(!lines.contains("background-blur = 0"))
+            #expect(lines.contains("background-blur = 0"))
         }
     }
 
@@ -182,7 +182,7 @@ struct AppSettingsTests {
                                    completedStatusColorHex: "#778899")
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(original))
         #expect(decoded == original)
-        #expect(decoded.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(decoded.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func statusShapeFieldsRoundTripAndAreNotGhosttyKeys() throws {
@@ -193,7 +193,7 @@ struct AppSettingsTests {
         #expect(decoded.effectiveStatusShape(for: .active) == .square)
         #expect(decoded.effectiveStatusShape(for: .blocked) == .triangle)
         #expect(decoded.effectiveStatusShape(for: .completed) == .star)
-        #expect(decoded.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(decoded.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func everyStatusShapeRoundTripsThroughTheRawStorage() throws {
@@ -242,7 +242,7 @@ struct AppSettingsTests {
     @Test func notificationsEnabledRoundTripsAndIsNotAConfigLine() throws {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(AppSettings(notificationsEnabled: false)))
         #expect(decoded.notificationsEnabled == false)
-        #expect(AppSettings(notificationsEnabled: false).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(notificationsEnabled: false).ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func restoreModeRoundTripsAndIsNotAConfigLine() throws {
@@ -250,7 +250,7 @@ struct AppSettingsTests {
         #expect(decoded.restoreMode == .live)
         #expect(decoded.effectiveRestoreMode == .live)
         #expect(AppSettings(restoreMode: .live).ghosttyConfigLines()
-            == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+            == AppSettings().ghosttyConfigLines())
     }
 
     @Test func autoHideSidebarInactiveWindowsRoundTripsAndIsNotAConfigLine() throws {
@@ -261,7 +261,7 @@ struct AppSettingsTests {
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
         #expect(legacy.autoHideSidebarInactiveWindows == nil)
         #expect(AppSettings(autoHideSidebarInactiveWindows: true).ghosttyConfigLines()
-            == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+            == AppSettings().ghosttyConfigLines())
     }
 
     @Test func confirmQuitRoundTripsAndIsNotAConfigLine() throws {
@@ -269,7 +269,7 @@ struct AppSettingsTests {
         #expect(decoded.confirmQuit == false)
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
         #expect(legacy.confirmQuit == nil)
-        #expect(AppSettings(confirmQuit: false).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(confirmQuit: false).ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func confirmCloseSessionRoundTripsAndIsNotAConfigLine() throws {
@@ -277,7 +277,7 @@ struct AppSettingsTests {
         #expect(decoded.confirmCloseSession == true)
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
         #expect(legacy.confirmCloseSession == nil)
-        #expect(AppSettings(confirmCloseSession: true).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(confirmCloseSession: true).ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func workspaceRowClickExpandsDefaultsOnAndIsNotAConfigLine() throws {
@@ -288,7 +288,7 @@ struct AppSettingsTests {
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
         #expect(legacy.workspaceRowClickExpands == nil)
         #expect(AppSettings(workspaceRowClickExpands: false).ghosttyConfigLines()
-            == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+            == AppSettings().ghosttyConfigLines())
     }
 
     @Test func notificationSoundNameRoundTripsAndIsNotAConfigLine() throws {
@@ -296,7 +296,7 @@ struct AppSettingsTests {
         #expect(decoded.notificationSoundName == "Glass")
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
         #expect(legacy.notificationSoundName == nil)
-        #expect(AppSettings(notificationSoundName: "Glass").ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(notificationSoundName: "Glass").ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func blockedStatusSoundNameRoundTripsAndIsNotAConfigLine() throws {
@@ -304,7 +304,7 @@ struct AppSettingsTests {
         #expect(decoded.blockedStatusSoundName == "Glass")
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
         #expect(legacy.blockedStatusSoundName == nil)
-        #expect(AppSettings(blockedStatusSoundName: "Glass").ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(blockedStatusSoundName: "Glass").ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func toolbarModeRoundTripsAndIsNotAConfigLine() throws {
@@ -313,7 +313,7 @@ struct AppSettingsTests {
             #expect(decoded.toolbarMode == mode.rawValue)
             #expect(decoded.effectiveToolbarMode == mode)
         }
-        #expect(AppSettings(toolbarMode: ToolbarMode.hidden.rawValue).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(toolbarMode: ToolbarMode.hidden.rawValue).ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func toolbarModeOmittedWhenNil() throws {
@@ -369,14 +369,14 @@ struct AppSettingsTests {
     @Test func notificationBadgeEnabledRoundTripsAndIsNotAConfigLine() throws {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(AppSettings(notificationBadgeEnabled: false)))
         #expect(decoded.notificationBadgeEnabled == false)
-        #expect(AppSettings(notificationBadgeEnabled: false).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(notificationBadgeEnabled: false).ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func configDirectoryRoundTripsAndIsNotAConfigLine() throws {
         let original = AppSettings(configDirectory: "/tmp/agterm-config")
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(original))
         #expect(decoded.configDirectory == "/tmp/agterm-config")
-        #expect(decoded.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(decoded.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func configDirectoryDecodesNilWhenAbsent() throws {
@@ -388,7 +388,7 @@ struct AppSettingsTests {
     @Test func inactivePaneMuteStrengthRoundTripsAndIsNotAConfigLine() throws {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(AppSettings(inactivePaneMuteStrength: 7)))
         #expect(decoded.inactivePaneMuteStrength == 7)
-        #expect(AppSettings(inactivePaneMuteStrength: 7).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(inactivePaneMuteStrength: 7).ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func inactivePaneMuteStrengthDecodesNilWhenAbsent() throws {
@@ -408,7 +408,7 @@ struct AppSettingsTests {
     @Test func sidebarBackgroundShiftRoundTripsAndIsNotAConfigLine() throws {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(AppSettings(sidebarBackgroundShift: 8)))
         #expect(decoded.sidebarBackgroundShift == 8)
-        #expect(AppSettings(sidebarBackgroundShift: 8).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(AppSettings(sidebarBackgroundShift: 8).ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func sidebarBackgroundShiftDecodesNilWhenAbsent() throws {
@@ -432,7 +432,7 @@ struct AppSettingsTests {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(original))
         #expect(decoded.sidebarFontSize == 16)
         #expect(decoded.interfaceFontSize == 18)
-        #expect(original.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(original.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func fontSizesDefaultNilAndOmitFromJSON() throws {
@@ -452,7 +452,7 @@ struct AppSettingsTests {
         let original = AppSettings(quickTerminalSizePercent: 70)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(original))
         #expect(decoded.quickTerminalSizePercent == 70)
-        #expect(original.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(original.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func quickTerminalSizePercentResolvesOffGridValuesToTheDefault() {
@@ -738,7 +738,7 @@ struct AppSettingsTests {
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{ "fontSize": 16 }"#.utf8))
         #expect(legacy.newSessionDirectory == nil)
         #expect(legacy.newSessionCustomDirectory == nil)
-        #expect(original.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(original.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test(arguments: [(nil, "/srv/app", nil), ("home", "/srv/app", nil), ("custom", "/srv/app", "/Users/me/work"),
@@ -824,7 +824,7 @@ struct AppSettingsTests {
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
         #expect(legacy.autoFollowAttention == nil)
         #expect(legacy.autoFollowStayOnActive == nil)
-        #expect(original.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(original.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func recencyDwellTolerantInitFallsBackToTwentySeconds() {
@@ -908,7 +908,7 @@ struct AppSettingsTests {
         #expect(decoded.isInterfaceElementHidden(.scratch))
         #expect(decoded.isInterfaceElementHidden(.flaggedView))
         #expect(!decoded.isInterfaceElementHidden(.split))
-        #expect(original.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(original.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func remoteHostIsADistinctTitleBarInterfaceElement() {
@@ -1031,7 +1031,7 @@ struct AppSettingsTests {
         let original = AppSettings(statusReset: "enter")
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(original))
         #expect(decoded == original)
-        #expect(original.ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+        #expect(original.ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
     }
 
     @Test func badgeResetDefaultsToFirstKeyAndResolvesKnownRawValues() throws {
