@@ -143,6 +143,15 @@ extension ServerActions {
         }
     }
 
+    public func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
+        withSession(target, window: window) { session in
+            if let failure = store.draftHtmlOverlay(session.id, pane: pane, value: value) {
+                return ControlResponse(ok: false, error: failure.message)
+            }
+            return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString))
+        }
+    }
+
     /// setSessionOverlayFollow sets following on the log page the presenting Mac shows in the addressed slot.
     public func setSessionOverlayFollow(_ target: String?, window: String?, pane: OverlayPane?,
                                         mode: ControlToggleMode) async -> ControlResponse {

@@ -18,6 +18,8 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public let command: String
     public let cwd: String?
     public let wait: Bool
+    /// respawn opens the program again for the next presenter after its link drops; only a headless origin acts on it.
+    public var respawn = false
     public let sizePercent: Int?
     /// points overrides `sizePercent` per axis; the dispatcher refuses it without a percent.
     public let points: OverlayPointSize

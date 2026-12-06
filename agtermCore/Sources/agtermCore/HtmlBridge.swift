@@ -53,7 +53,7 @@ public enum HtmlBridge {
     private static let sessionTargeted: Set<Command> = [.notify, .fontInc, .fontDec, .fontReset, .keymapRun]
     // resize included: a pane page's own request then meets the pane refusal instead of resizing the session's
     private static let ownOverlay: Set<Command> = [.sessionOverlayClose, .sessionOverlayReload, .sessionOverlayResize,
-                                                   .sessionOverlayNavigate, .sessionOverlaySubmit,
+                                                   .sessionOverlayNavigate, .sessionOverlaySubmit, .sessionOverlayDraft,
                                                    .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle,
                                                    .sessionOverlayFollow, .sessionOverlaySearch, .sessionOverlayChanges,
                                                    .sessionOverlayFiles, .sessionOverlayWrap, .sessionOverlayExpand]

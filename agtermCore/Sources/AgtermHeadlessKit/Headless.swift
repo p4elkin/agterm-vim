@@ -24,6 +24,7 @@ public final class Headless {
     var jobLinks: [String: OverlayJobLink] = [:]
     /// Cancels that reached a claimed job before its connection was adopted.
     var pendingJobCancels: Set<String> = []
+    var respawns = OverlayRespawns()
     /// Each daemon's login shell, by daemon name, from `DaemonWatcher`'s last listing.
     var daemonLeaders: [String: Int32] = [:]
     let procRoot: String
@@ -51,6 +52,7 @@ public final class Headless {
         overlayJobs.onFinished = { [weak self] job in
             self?.pendingJobCancels.remove(job.id)
             self?.library.store(forSession: job.session)?.finishRemoteOverlay(job)
+            self?.overlayJobFinished(job)
         }
         attachAskPresentation()
         attachSeenPresentation()
@@ -90,6 +92,7 @@ public final class Headless {
             guard let store = self?.library.store(forSession: id) else { return }
             store.reofferRemoteAsk(forSession: id, includeWaiting: true)
             store.remoteOverlayPresenterLost(forSession: id)
+            self?.reopenLostOverlays(session: id)
         }
         hub.onPresenterWillChange = { [weak self] id in
             self?.forwarder.presenterGone(session: id)
@@ -114,7 +117,9 @@ public final class Headless {
             case .askRejected(let ref) where store.isPresentingRemotely(ref, forSession: id):
                 store.failHandback(forSession: id)
             case .overlayRejected(let change): store.rejectRemoteOverlay(change.job, forSession: id, from: sender)
-            case .overlayClosed(let change): store.remoteOverlaySurfaceClosed(change.job, forSession: id, from: sender)
+            case .overlayClosed(let change):
+                if let session = store.session(withID: id) { self?.overlaySurfaceClosed(change.job, session: session, from: sender) }
+                store.remoteOverlaySurfaceClosed(change.job, forSession: id, from: sender)
             case .statusClear(let clear):
                 store.applyPresenterClear(clear, forSession: id, reset: settings.load().effectiveStatusReset)
             case .statusSeen(let seen):
@@ -294,6 +299,7 @@ public final class Headless {
     /// Kills every pane's daemon, then closes the session. A failed kill does not keep the session: the model is
     /// the only claim on the daemon, so a survivor shows in `zmx list` as unclaimed.
     func closeSession(_ session: Session, in store: AppStore) {
+        respawns.forget(session: session.id)
         for pane in [session.paneIdentity] + [session.splitPaneIdentity].compactMap({ $0 }) {
             _ = zmx(["kill", ZmxSupport.daemonName(for: pane), "--force"])
         }

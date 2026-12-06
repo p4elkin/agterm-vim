@@ -134,6 +134,8 @@ public final class PageServer: @unchecked Sendable {
 
     /// What a served page posts its result to under its token, the result as the body.
     static let submitEndpoint = "/.agterm/submit"
+    /// What a served page posts what it has typed so far to, as often as it likes, until it submits.
+    static let draftEndpoint = "/.agterm/draft"
     static let bodyLimit = 4 * 1024 * 1024
 
     static func response(to request: Request, body: Data, pages: HeadlessPages) -> Data {
@@ -153,13 +155,15 @@ public final class PageServer: @unchecked Sendable {
         return out
     }
 
-    /// `/<token>/.agterm/submit`; any other POST is not found.
+    /// `/<token>/.agterm/submit` or `/<token>/.agterm/draft`; any other POST is not found.
     static func post(_ path: String, body: Data, pages: HeadlessPages) -> Data {
         let parts = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0].isEmpty, let slash = parts[1].firstIndex(of: "/"),
-              parts[1][slash...] == submitEndpoint else { return status(404, "Not Found") }
+        guard parts.count == 2, parts[0].isEmpty, let slash = parts[1].firstIndex(of: "/") else { return status(404, "Not Found") }
+        let endpoint = parts[1][slash...]
+        guard endpoint == submitEndpoint || endpoint == draftEndpoint else { return status(404, "Not Found") }
         guard let value = String(data: body, encoding: .utf8) else { return status(400, "Bad Request") }
-        switch pages.submit(token: String(parts[1][..<slash]), value: value) {
+        let token = String(parts[1][..<slash])
+        switch endpoint == submitEndpoint ? pages.submit(token: token, value: value) : pages.draft(token: token, value: value) {
         case .recorded: return Data(("HTTP/1.1 204 No Content\r\n" + commonHeaders + "\r\n").utf8)
         case .unknownPage: return status(404, "Not Found")
         case .alreadySubmitted: return status(409, "Conflict")

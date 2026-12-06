@@ -524,12 +524,21 @@ struct OverlayCommandsTests {
         #expect(open.contains("Not --follow, which selects the session."))
     }
 
+    @Test func openSendsRespawnOnlyWithACommand() throws {
+        #expect(try request(["session", "overlay", "open", "reader", "--respawn", "--pane", "right"]).args?.respawn == true)
+        #expect(try request(["session", "overlay", "open", "reader"]).args?.respawn == nil)
+        #expect(rejects(["session", "overlay", "open", "--html", "/tmp/a.html", "--respawn"]))
+    }
+
     @Test func submitSendsTheValuePaneAndTarget() throws {
         let req = try request(["session", "overlay", "submit", "--value", "", "--pane", "right", "--target", "s"])
         #expect(req.cmd == .sessionOverlaySubmit)
         #expect(req.target == "s")
         #expect(req.args?.value == "")
         #expect(req.args?.pane == "right")
+        let draft = try request(["session", "overlay", "draft", "--value", "x", "--pane", "right"])
+        #expect(draft.cmd == .sessionOverlayDraft && draft.args?.value == "x" && draft.args?.pane == "right")
+        #expect(rejects(["session", "overlay", "draft"]))
         #expect(rejects(["session", "overlay", "submit"]))
         #expect(rejects(["session", "overlay", "submit", "--value", "x", "--pane", "middle"]))
     }

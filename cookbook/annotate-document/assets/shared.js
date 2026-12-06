@@ -45,7 +45,24 @@ const keyLines = (k) => label(...k.split('-').map(Number));
 
 const save = () => {
   try { localStorage.setItem(storeKey, JSON.stringify(Array.from(notes.entries()))); } catch (e) { /* storage is optional */ }
+  scheduleDraft();
 };
+// The app keeps what was typed so far as the page's draft, so a close without Submit still hands it back. Declared
+// as functions: a save can run before the script reaches the result builders, which are read only when the timer fires.
+// An agterm without drafts refuses the command or answers 404, which leaves the page as it is.
+var draftTimer = null;
+function sendDraft(value) {
+  if (bridged()) return agterm.request('session.overlay.draft', {args: {value}});
+  return fetch('/' + location.pathname.split('/')[1] + '/.agterm/draft', {method: 'POST', body: value});
+}
+function draftValue() {
+  if (!notes.size && !agentNotes.some(hasAnswer)) return '';
+  return agentNotes.length ? result() : output();
+}
+function scheduleDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => { draftTimer = null; sendDraft(draftValue()).catch(() => {}); }, 500);
+}
 const clearSaved = () => {
   try { localStorage.removeItem(storeKey); localStorage.removeItem(storeKey + ':answers'); } catch (e) { /* storage is optional */ }
 };
@@ -62,6 +79,7 @@ const hasAnswer = (n) => answers.has(n.id) && isAnswer(answers.get(n.id));
 const unanswered = () => agentNotes.filter((n) => n.kind === 'question' && !hasAnswer(n));
 const saveAnswers = () => {
   try { localStorage.setItem(answersKey, JSON.stringify(Array.from(answers.entries()))); } catch (e) { /* storage is optional */ }
+  scheduleDraft();
 };
 
 const restoreAnswers = () => {
@@ -340,6 +358,7 @@ const submit = () => {
   const open = unanswered();
   if (open.length) { refuseSubmit(open); return; }
   const value = agentNotes.length ? result() : output();
+  clearTimeout(draftTimer);
   endPage('submit', value).then(clearSaved).then(() => closeUnbridged('Submitted.')).catch(showError);
 };
 // ⌘↵ also saves a note, so with saved notes or answers the chord needs a second press within 3s;
@@ -382,7 +401,9 @@ const cancel = () => {
     return;
   }
   clearSaved();
-  endPage('close').then(() => closeUnbridged('Cancelled.')).catch(showError);
+  clearTimeout(draftTimer);
+  // a cancel discards: the kept draft goes first, or the close would hand it back
+  sendDraft('').catch(() => {}).then(() => endPage('close')).then(() => closeUnbridged('Cancelled.')).catch(showError);
 };
 
 // one popup serves the heading list, the note list and the inbox; a source supplies {label, text, level, go} items,

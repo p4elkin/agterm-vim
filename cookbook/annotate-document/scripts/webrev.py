@@ -659,10 +659,15 @@ def read_outcome(page_id: str) -> tuple[str, str]:
 
 
 def exit_for(state: str, text: str) -> int:
-    """Print an outcome the way the skill reads it and return its exit code."""
+    """Print an outcome the way the skill reads it and return its exit code: a page closed with a draft prints it and
+    exits 3."""
     if state == "submitted":
         sys.stdout.write(text)
         return 0
+    if state == "dismissed" and text:
+        sys.stdout.write(text)
+        print("webrev: closed with a draft", file=sys.stderr)
+        return 3
     print(f"webrev: {text or state}", file=sys.stderr)
     return 2 if state == "dismissed" else 1
 
@@ -673,7 +678,12 @@ def write_backup(path: Path, state: str, text: str) -> None:
     Annotations always start with "## " or are empty, and a --notes result is a JSON object starting with "{",
     so the forms cannot be mistaken for each other.
     """
-    body = text if state == "submitted" else f"{state} {text}".strip() + "\n"
+    if state == "submitted":
+        body = text
+    elif state == "dismissed" and text:
+        body = "partial\n" + text
+    else:
+        body = f"{state} {text}".strip() + "\n"
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(body, encoding="utf-8")
     tmp.replace(path)
@@ -785,7 +795,7 @@ def review(file: Path, opts: ReviewOptions) -> int:
     if state in ("submitted", "dismissed"):
         page_file.unlink(missing_ok=True)
         if opts.output:
-            write_backup(opts.output, state, "" if state == "dismissed" else text)
+            write_backup(opts.output, state, text)
     return exit_for(state, text)
 
 

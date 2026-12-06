@@ -130,6 +130,7 @@ class TestPage(unittest.TestCase):
 class TestOutcome(unittest.TestCase):
     def test_write_backup(self) -> None:
         cases = [("pending", "ABC-1", "pending ABC-1\n"), ("dismissed", "", "dismissed\n"),
+                 ("dismissed", '{"notes": []}', 'partial\n{"notes": []}'),
                  ("submitted", "## a.md:1 ( )\nfix\n", "## a.md:1 ( )\nfix\n"), ("submitted", "", "")]
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "out.md"
@@ -143,6 +144,7 @@ class TestOutcome(unittest.TestCase):
             (0, '{"outcome":"submitted","value":"## a.md:1 ( )\\nx\\n"}', "", ("submitted", "## a.md:1 ( )\nx\n")),
             (0, '{"outcome":"submitted","value":""}', "", ("submitted", "")),
             (2, '{"outcome":"dismissed"}', "", ("dismissed", "")),
+            (2, '{"outcome":"dismissed","value":"## a.md:1 ( )\\nx\\n"}', "", ("dismissed", "## a.md:1 ( )\nx\n")),
             (1, '{"outcome":"pending"}', "", ("pending", "")),
             (1, "", "error: no such page", ("error", "error: no such page")),
             (0, '{"outcome":"weird"}', "", ("error", 'unexpected outcome: {"outcome":"weird"}')),
@@ -150,6 +152,14 @@ class TestOutcome(unittest.TestCase):
         for rc, out, err, want in cases:
             with mock.patch.object(webrev, "agtermctl", return_value=done(rc, out, err)):
                 self.assertEqual(webrev.read_outcome("id"), want)
+
+    def test_exit_for_prints_a_closed_pages_draft(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(webrev.exit_for("dismissed", "## a.md:1 ( )\nx\n"), 3)
+            self.assertEqual(webrev.exit_for("dismissed", ""), 2)
+        self.assertEqual(out.getvalue(), "## a.md:1 ( )\nx\n")
+        self.assertEqual(err.getvalue(), "webrev: closed with a draft\nwebrev: dismissed\n")
 
     def test_wait_outcome_blinks_then_restores(self) -> None:
         pending = done(1, '{"outcome":"pending"}')
@@ -397,7 +407,8 @@ class TestReview(unittest.TestCase):
     def test_review_writes_backup(self) -> None:
         opened = done(0, json.dumps({"result": {"pageID": "P"}}))
         cases = ((("submitted", "## a.md:1 ( )\nx\n"), "## a.md:1 ( )\nx\n"), (("submitted", ""), ""),
-                 (("dismissed", ""), "dismissed\n"), (("error", "boom"), "pending P\n"))
+                 (("dismissed", ""), "dismissed\n"), (("dismissed", "## a.md:1 ( )\nx\n"), "partial\n## a.md:1 ( )\nx\n"),
+                 (("error", "boom"), "pending P\n"))
         with tempfile.TemporaryDirectory() as d:
             doc = Path(d) / "a.md"
             doc.write_text("x\n", encoding="utf-8")

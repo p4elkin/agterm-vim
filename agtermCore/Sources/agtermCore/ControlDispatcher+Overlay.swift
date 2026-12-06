@@ -2,6 +2,20 @@ import Foundation
 
 extension ControlDispatcher {
     /// Validates the overlay commands before the host resolves the session or touches its slots.
+    /// `session.overlay.submit` answers the page with `value` and closes it; `session.overlay.draft` keeps it open.
+    private func dispatchSessionOverlayPageValue(_ request: ControlRequest) -> ControlResponse {
+        let draft = request.cmd == .sessionOverlayDraft
+        guard let value = request.args?.value else {
+            return ControlResponse(ok: false, error: draft ? OverlayHtmlError.draftValue : OverlayHtmlError.submitValue)
+        }
+        switch parseOverlayPane(request.args?.pane) {
+        case .rejected(let response): return response
+        case .pane(let pane):
+            return draft ? actions.draftSessionOverlay(request.target, window: request.args?.window, pane: pane, value: value)
+                : actions.submitSessionOverlay(request.target, window: request.args?.window, pane: pane, value: value)
+        }
+    }
+
     func dispatchSessionOverlayCommand(_ request: ControlRequest) -> ControlResponse {
         switch request.cmd {
         case .sessionOverlayOpen:
@@ -18,6 +32,9 @@ extension ControlDispatcher {
             case .program: page = nil; rebased = false
             case .page(let source): page = source; rebased = false
             case .rebased: page = nil; rebased = true
+            }
+            if request.args?.respawn == true, page != nil || rebased {
+                return ControlResponse(ok: false, error: OverlayRespawnError.needsCommand)
             }
             let rebasedDiff: RebasedDiff?
             if case .diff(let diff, _) = rebasedView { rebasedDiff = diff } else { rebasedDiff = nil }
@@ -44,8 +61,7 @@ extension ControlDispatcher {
                 return ControlResponse(ok: false, error: OverlayPointError.needsPercent)
             }
             let textLog = page?.textPath == nil ? nil : Self.textLog(request.args)
-            return actions.openSessionOverlay(request.target, window: request.args?.window,
-                                              options: ControlSessionOverlayOpenOptions(
+            var options = ControlSessionOverlayOpenOptions(
                                                 command: command,
                                                 cwd: page == nil ? request.args?.cwd : nil,
                                                 wait: request.args?.wait ?? false,
@@ -68,7 +84,9 @@ extension ControlDispatcher {
                                                 rebasedOnClose: request.args?.onClose,
                                                 points: points,
                                                 textLog: textLog
-                                              ))
+                                              )
+            options.respawn = request.args?.respawn == true
+            return actions.openSessionOverlay(request.target, window: request.args?.window, options: options)
         case .sessionOverlayReload:
             switch parseOverlayPane(request.args?.pane) {
             case .rejected(let response): return response
@@ -138,13 +156,8 @@ extension ControlDispatcher {
             case .pane(let pane):
                 return actions.sessionOverlayResult(request.target, window: request.args?.window, pane: pane)
             }
-        case .sessionOverlaySubmit:
-            guard let value = request.args?.value else { return ControlResponse(ok: false, error: OverlayHtmlError.submitValue) }
-            switch parseOverlayPane(request.args?.pane) {
-            case .rejected(let response): return response
-            case .pane(let pane):
-                return actions.submitSessionOverlay(request.target, window: request.args?.window, pane: pane, value: value)
-            }
+        case .sessionOverlaySubmit, .sessionOverlayDraft:
+            return dispatchSessionOverlayPageValue(request)
         case .sessionOverlayCopy:
             switch parseOverlayPane(request.args?.pane) {
             case .rejected(let response): return response

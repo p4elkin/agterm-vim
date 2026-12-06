@@ -98,6 +98,10 @@ public extension ControlActions {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("session.overlay.submit"))
     }
 
+    func draftSessionOverlay(_: String?, window _: String?, pane _: OverlayPane?, value _: String) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("session.overlay.draft"))
+    }
+
     func setSessionOverlayVisibility(_: String?, window _: String?, pane _: OverlayPane?,
                                      mode: OverlayVisibilityMode) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("session.overlay.\(mode.rawValue)"))

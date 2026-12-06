@@ -93,6 +93,7 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case sessionOverlayNavigate = "session.overlay.navigate"
     case sessionOverlayResult = "session.overlay.result"
     case sessionOverlaySubmit = "session.overlay.submit"
+    case sessionOverlayDraft = "session.overlay.draft"
     case sessionOverlayCopy = "session.overlay.copy"
     case sessionOverlayText = "session.overlay.text"
     case sessionOverlayHide = "session.overlay.hide"
@@ -408,6 +409,9 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     /// closing: `session.overlay.open --wait`, and `session.new --command … --wait` (the primary session
     /// surface, held via `Session.commandWait`).
     public var wait: Bool?
+    /// respawn makes `session.overlay.open COMMAND` on a headless origin open again for the next presenter when the
+    /// presenting Mac's link drops (fork only); set after init, it is not one of its parameters.
+    public var respawn: Bool?
     /// For `session.new --command`, run the command inside the pane's persistent shell so the row lands at a
     /// prompt when it exits instead of vanishing. The dispatcher rejects it without a `--command`, and rejects
     /// For `session.overlay.open`, the percent of the pane (1...100) a *floating* overlay panel occupies in

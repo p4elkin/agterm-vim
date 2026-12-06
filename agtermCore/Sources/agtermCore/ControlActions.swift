@@ -264,6 +264,9 @@ public protocol ControlActions {
                                  mode: ControlToggleMode) async -> ControlResponse
     /// Answers the page in the addressed slot with `value` and closes it; `session.overlay.result --page` reads it.
     func submitSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse
+    /// Keeps `value` as the draft of the page in the addressed slot and leaves it open: a close then ends it
+    /// dismissed with the draft as its value, and an empty value drops it.
+    func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse
     /// The selector outcome of page `pageID`, readable after the page and its session are gone.
     func htmlPageResult(_ pageID: UUID) -> ControlResponse
     /// The overlay's own current selection, the arm `session.copy` cannot reach: that one addresses the pane

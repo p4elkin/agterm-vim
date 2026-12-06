@@ -203,6 +203,22 @@ extension AppStore {
         return nil
     }
 
+    /// draftHtmlOverlay keeps `value` as the page's draft and leaves it open; a close then answers dismissed with it.
+    public func draftHtmlOverlay(_ sessionID: UUID, pane: OverlayPane?, value: String) -> HtmlOverlayCommandFailure? {
+        if let page = session(withID: sessionID)?.remoteOverlays.slot(pane)?.page {
+            HtmlPageOutcomes.shared.draft(page.overlay.id, value: value)
+            return nil
+        }
+        let page: HtmlOverlay
+        switch htmlOverlay(sessionID, pane: pane) {
+        case .success(let found): page = found
+        case .failure(let failure): return failure
+        }
+        if page.replicaOf != nil { return .replica }
+        HtmlPageOutcomes.shared.draft(page.id, value: value)
+        return nil
+    }
+
     /// htmlOverlayCommandFailure is why the slot `pane` addresses cannot take a page command, nil when it
     /// holds a page.
     public func htmlOverlayCommandFailure(_ sessionID: UUID, pane: OverlayPane?) -> HtmlOverlayCommandFailure? {

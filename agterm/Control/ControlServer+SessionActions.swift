@@ -151,6 +151,15 @@ extension ControlServer: ControlActions {
         }
     }
 
+    func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
+        resolver.resolveSession(target, window: window) { store, id in
+            if let failure = store.draftHtmlOverlay(id, pane: pane, value: value) {
+                return ControlResponse(ok: false, error: failure.message)
+            }
+            return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
+        }
+    }
+
     func reloadSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, current: Bool) -> ControlResponse {
         resolver.resolveSession(target, window: window) { store, id in
             if let response = Self.remotePageResponse(store.reloadRemotePage(id, pane: pane, current: current), session: id) {

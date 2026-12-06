@@ -178,6 +178,24 @@ struct HeadlessPagesTests {
         #expect(pages.submit(token: "nope", value: "x") == .unknownPage)
     }
 
+    @Test func aDraftIsReplacedDroppedByAnEmptyOneAndEndedByTheSubmit() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let token = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+
+        #expect(pages.draft(token: token, value: "early") == .unknownPage)
+        pages.bind(token: token, page: "page-1")
+        #expect(pages.draft(token: token, value: "one") == .recorded)
+        #expect(pages.draft(token: token, value: "two") == .recorded)
+        #expect(pages.draftValue(page: "page-1") == "two")
+        #expect(pages.draft(token: token, value: "") == .recorded)
+        #expect(pages.draftValue(page: "page-1") == nil)
+        #expect(pages.draft(token: token, value: "three") == .recorded)
+        #expect(pages.submit(token: token, value: "final") == .recorded)
+        #expect(pages.draftValue(page: "page-1") == nil)
+        #expect(pages.draft(token: token, value: "late") == .alreadySubmitted)
+    }
+
     @Test func aSubmitOutlivesItsSessionAndItsToken() throws {
         let folder = try Folder()
         let pages = HeadlessPages()
@@ -238,6 +256,25 @@ struct HeadlessPagesTests {
         #expect(try fetch(server.port, "PUT /\(second)/.agterm/submit HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
             .hasPrefix("HTTP/1.1 405 Method Not Allowed\r\n"))
         #expect(pages.submittedValue(page: "page-2") == nil)
+    }
+
+    @Test func theServerTakesRepeatedDraftsUntilTheSubmit() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let server = PageServer(pages: pages, host: "127.0.0.1", port: 0)
+        defer { server.stop() }
+        let token = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: token, page: "page-1")
+        #expect(server.ensureListening() == nil)
+
+        for value in ["a", "ab"] {
+            #expect(try fetch(server.port, "POST /\(token)/.agterm/draft HTTP/1.1\r\nContent-Length: \(value.utf8.count)\r\n\r\n\(value)")
+                .hasPrefix("HTTP/1.1 204 No Content\r\n"))
+        }
+        #expect(pages.draftValue(page: "page-1") == "ab")
+        #expect(pages.submit(token: token, value: "final") == .recorded)
+        #expect(try fetch(server.port, "POST /\(token)/.agterm/draft HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
+            .hasPrefix("HTTP/1.1 409 Conflict\r\n"))
     }
 
     @Test func aPostWithoutALengthHasAnEmptyBodyAndATransferEncodingIsRefused() throws {
@@ -329,6 +366,31 @@ struct HeadlessPagesTests {
 
         #expect(result.result?.pageOutcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .submitted, value: "notes"))
         #expect(presenter.forwards.count == 1)
+    }
+
+    @Test func aServedPageTheMacDismissedAnswersWithItsDraft() async throws {
+        let folder = try Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let target = fixture.session.id.uuidString
+        let open = Task { await fixture.actions.respond(to: HeadlessRequests.request(.sessionOverlayOpen, target: target) {
+            $0.html = folder.path + "/report.html"
+        }) }
+        for _ in 0..<200 where presenter.forwards.isEmpty { await Task.yield() }
+        let url = try #require(presenter.forwards.first?.request.args?.url)
+        let token = String(url.split(separator: "/")[2])
+        var opened = ControlResult(id: target)
+        opened.pageID = "page-1"
+        presenter.reply(ControlResponse(ok: true, result: opened))
+        #expect(await open.value.ok)
+        #expect(fixture.headless.pages.draft(token: token, value: "typed") == .recorded)
+
+        let result = Task { await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: "page-1"))) }
+        for _ in 0..<200 where presenter.forwards.count < 2 { await Task.yield() }
+        presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed))), to: 1)
+
+        #expect(await result.value.result?.pageOutcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed, value: "typed"))
     }
 
     @Test func aFailedForwardUnpublishesThePage() async throws {

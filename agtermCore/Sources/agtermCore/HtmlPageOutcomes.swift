@@ -7,8 +7,8 @@ public enum ControlHtmlPageOutcomeState: String, Codable, Sendable, CaseIterable
     case dismissed
 }
 
-/// ControlHtmlPageOutcome is the wire payload of `session.overlay.result --page`; `value` is set only when
-/// the page submitted, and may be empty.
+/// ControlHtmlPageOutcome is the wire payload of `session.overlay.result --page`; `value` is the submitted answer,
+/// which may be empty, or on a dismissed page the draft it last kept.
 public struct ControlHtmlPageOutcome: Codable, Sendable, Equatable {
     public let pageID: String
     public let outcome: ControlHtmlPageOutcomeState
@@ -30,6 +30,7 @@ public final class HtmlPageOutcomes {
     static let retainedLimit = 32
 
     private var pending: Set<UUID> = []
+    private var drafts: [UUID: String] = [:]
     private var finished: [(id: UUID, outcome: ControlHtmlPageOutcome)] = []
 
     init() {}
@@ -43,17 +44,25 @@ public final class HtmlPageOutcomes {
         finish(id, ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .submitted, value: value))
     }
 
-    func dismiss(_ id: UUID) {
-        _ = finish(id, ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed))
+    /// draft keeps `value` for a pending page until it ends, so a close does not lose what was typed; an empty value
+    /// drops it. False when the page is not waiting.
+    @discardableResult func draft(_ id: UUID, value: String) -> Bool {
+        guard pending.contains(id) else { return false }
+        drafts[id] = value.isEmpty ? nil : value
+        return true
+    }
+
+    func dismiss(_ id: UUID, draft: String? = nil) {
+        _ = finish(id, ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed, value: draft ?? drafts[id]))
     }
 
     /// settle answers pending page `id` the way another Mac answered the page it shows: submitted with that value,
-    /// otherwise dismissed.
+    /// otherwise dismissed with the draft that Mac kept.
     public func settle(_ id: UUID, like outcome: ControlHtmlPageOutcome?) {
         if outcome?.outcome == .submitted, let value = outcome?.value {
             submit(id, value: value)
         } else {
-            dismiss(id)
+            dismiss(id, draft: outcome?.value)
         }
     }
 
@@ -70,6 +79,7 @@ public final class HtmlPageOutcomes {
 
     private func finish(_ id: UUID, _ outcome: ControlHtmlPageOutcome) -> Bool {
         guard pending.remove(id) != nil else { return false }
+        drafts[id] = nil
         finished.append((id, outcome))
         if finished.count > Self.retainedLimit { finished.removeFirst(finished.count - Self.retainedLimit) }
         return true

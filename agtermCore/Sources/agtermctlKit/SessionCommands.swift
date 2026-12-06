@@ -681,7 +681,7 @@ extension Session {
             subcommands: [Open.self, Close.self, Hide.self, Show.self, Toggle.self, Follow.self, Search.self, Changes.self, Files.self, Wrap.self, Expand.self,
                           Resize.self,
                           Reload.self, Navigate.self,
-                          Result.self, Submit.self, Copy.self, Text.self, RunJob.self, PageServe.self, PageAttach.self]
+                          Result.self, Submit.self, Draft.self, Copy.self, Text.self, RunJob.self, PageServe.self, PageAttach.self]
         )
 
         static let widthHelp: ArgumentHelp = "Panel content width in points, in place of --size-percent's width (at most 80% of the session)."
@@ -779,6 +779,11 @@ extension Session {
                 """)
             var cwd: String?
             @Flag(name: .long, help: "Keep the overlay open after COMMAND exits (press any key to close).") var wait = false
+            @Flag(name: .long, help: """
+                On a headless origin, open COMMAND again for the next presenting Mac when the one showing it loses its link \
+                (a sleeping laptop); a close or COMMAND's own exit ends it for good.
+                """)
+            var respawn = false
             @Flag(name: .long, help: Open.blockHelp) var block = false
             @Flag(name: .long, help: """
                 Open the --html/--url page as a page companion under the target session: a sidebar row of its own, \
@@ -858,6 +863,7 @@ extension Session {
                     throw ValidationError("\(rowFlag) is full size: it takes no --pane, --size-percent, --width or --height")
                 }
                 if block && wait { throw ValidationError("--block cannot be combined with --wait") }
+                if respawn, command == nil || rebased { throw ValidationError(OverlayRespawnError.needsCommand) }
                 if [command, html, url, image, markdown, text, pdf].compactMap({ $0 }).count != 1 {
                     throw ValidationError("provide exactly one of COMMAND, --html, --url, --image, --markdown, --text or --pdf")
                 }
@@ -915,7 +921,7 @@ extension Session {
                                                                      rebased: rebased ? true : nil, diff: diff,
                                                                      workingTree: workingTree ? true : nil,
                                                                      file: try file.map(Overlay.absoluteFileTarget), project: project.map(Overlay.absolutePath),
-                                                                     onClose: onClose))))
+                                                                     onClose: onClose).respawning(respawn))))
             }
 
             /// Both phases live in `OverlayRedirectCommands.swift`: the open is sent via the same
@@ -1056,5 +1062,13 @@ extension Session.Overlay.Open {
         }
         if text != nil, pageOnly { throw ValidationError("--text takes no \(pageOnlyFlags)") }
         if pdf != nil, pageOnly { throw ValidationError("--pdf takes no \(pageOnlyFlags)") }
+    }
+}
+
+extension ControlArgs {
+    fileprivate func respawning(_ respawn: Bool) -> ControlArgs {
+        var args = self
+        args.respawn = respawn ? true : nil
+        return args
     }
 }

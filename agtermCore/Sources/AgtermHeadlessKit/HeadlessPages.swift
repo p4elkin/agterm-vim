@@ -40,6 +40,8 @@ public final class HeadlessPages: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     private var submissions: [String: String] = [:]
     private var submissionOrder: [String] = []
+    private var drafts: [String: String] = [:]
+    private var draftOrder: [String] = []
     private var published = 0
     private let home: String
 
@@ -102,9 +104,35 @@ public final class HeadlessPages: @unchecked Sendable {
         guard !entry.submitted, submissions[page] == nil else { return .alreadySubmitted }
         entries[token]?.submitted = true
         submissions[page] = value
+        drafts[page] = nil
         submissionOrder.append(page)
         if submissionOrder.count > Self.limit { submissions[submissionOrder.removeFirst()] = nil }
         return .recorded
+    }
+
+    /// Keeps the value the page published under `token` has typed so far, until it submits; an empty value drops it.
+    /// The Mac answers a closed page as dismissed, and the result here then carries this draft.
+    public func draft(token: String, value: String) -> Submission {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[token], let page = entry.page else { return .unknownPage }
+        guard !entry.submitted, submissions[page] == nil else { return .alreadySubmitted }
+        draftOrder.removeAll { $0 == page }
+        guard !value.isEmpty else {
+            drafts[page] = nil
+            return .recorded
+        }
+        drafts[page] = value
+        draftOrder.append(page)
+        if draftOrder.count > Self.limit { drafts[draftOrder.removeFirst()] = nil }
+        return .recorded
+    }
+
+    /// The draft a page kept here, nil when it kept none or submitted.
+    public func draftValue(page: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return drafts[page]
     }
 
     /// The value a page submitted here, nil when it did not.

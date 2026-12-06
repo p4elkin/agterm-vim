@@ -206,6 +206,23 @@ struct ControlDispatcherOverlayTests {
         ])
     }
 
+    @Test func sessionOverlayOpenRoutesRespawnOnlyWithACommand() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+        var program = ControlArgs(command: "cat")
+        program.respawn = true
+        var page = ControlArgs(html: "/tmp/a.html")
+        page.respawn = true
+
+        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayOpen, target: "session", args: program))
+        let refused = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayOpen, target: "session", args: page))
+
+        guard case .overlayOpen(_, _, let options) = actions.calls.first else { Issue.record("no open"); return }
+        #expect(options.respawn)
+        #expect(actions.calls.count == 1)
+        #expect(refused == ControlResponse(ok: false, error: OverlayRespawnError.needsCommand))
+    }
+
     @Test func sessionOverlayOpenDefaultsFollowToFalseWhenOmitted() async {
         let actions = MockControlActions()
         let dispatcher = ControlDispatcher(actions: actions)
@@ -260,6 +277,11 @@ struct ControlDispatcherOverlayTests {
 
         #expect(submit == ControlResponse(ok: true))
         #expect(actions.calls == [.overlaySubmit(target: "session", window: "win", pane: .right, value: "")])
+
+        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayDraft, target: "session", args: ControlArgs(pane: "right", value: "x")))
+        #expect(actions.calls.last == .overlayDraft(target: "session", window: nil, pane: .right, value: "x"))
+        let missing = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayDraft, target: "session"))
+        #expect(missing == ControlResponse(ok: false, error: OverlayHtmlError.draftValue))
     }
 
     @Test func sessionOverlaySubmitRefusesAMissingValueOrABadPane() async {

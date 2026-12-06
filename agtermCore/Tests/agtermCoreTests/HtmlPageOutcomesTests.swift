@@ -62,6 +62,44 @@ struct HtmlPageOutcomesTests {
         #expect(store.submitHtmlOverlay(UUID(), pane: nil, value: "x") == .unknownSession)
     }
 
+    @Test func aCloseAnswersDismissedWithTheLastDraftAndASubmitIgnoresIt() throws {
+        let closed = try open()
+        #expect(store.draftHtmlOverlay(session.id, pane: nil, value: "first") == nil)
+        #expect(store.draftHtmlOverlay(session.id, pane: nil, value: "second") == nil)
+        #expect(state(closed) == .pending)
+        #expect(session.overlayActive)
+        #expect(store.closeOverlay(session.id))
+        #expect(outcomes.outcome(for: closed) == ControlHtmlPageOutcome(pageID: closed.uuidString, outcome: .dismissed, value: "second"))
+
+        let submitted = try open()
+        #expect(store.draftHtmlOverlay(session.id, pane: nil, value: "draft") == nil)
+        #expect(store.submitHtmlOverlay(session.id, pane: nil, value: "final") == nil)
+        #expect(outcomes.outcome(for: submitted)?.value == "final")
+    }
+
+    @Test func anEmptyDraftDropsTheKeptOne() throws {
+        let id = try open()
+        #expect(store.draftHtmlOverlay(session.id, pane: nil, value: "notes") == nil)
+        #expect(store.draftHtmlOverlay(session.id, pane: nil, value: "") == nil)
+        #expect(store.closeOverlay(session.id))
+        #expect(outcomes.outcome(for: id) == ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed))
+    }
+
+    @Test func aDraftNeedsAWaitingPage() throws {
+        #expect(store.draftHtmlOverlay(session.id, pane: nil, value: "x") == .noOverlay)
+        #expect(store.draftHtmlOverlay(UUID(), pane: nil, value: "x") == .unknownSession)
+        let id = try open()
+        #expect(store.closeOverlay(session.id))
+        #expect(!outcomes.draft(id, value: "late"))
+        #expect(outcomes.outcome(for: id)?.value == nil)
+    }
+
+    @Test func settleKeepsTheDraftAnotherMacDismissedWith() throws {
+        let id = try open()
+        outcomes.settle(id, like: ControlHtmlPageOutcome(pageID: "origin", outcome: .dismissed, value: "typed"))
+        #expect(outcomes.outcome(for: id) == ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed, value: "typed"))
+    }
+
     @Test func closingAPendingPageRecordsDismissed() throws {
         let id = try open()
         #expect(store.closeOverlay(session.id))

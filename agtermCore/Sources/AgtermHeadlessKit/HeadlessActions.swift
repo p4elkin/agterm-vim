@@ -52,11 +52,20 @@ public final class HeadlessActions: ControlActions {
                                                                                                        value: value)))
         }
         switch ForwardPolicy.route(request, holdsJob: session?.remoteOverlays.slot(pane) != nil) {
-        case .forwarded: return await headless.forwarder.forward(request, session: session?.id)
+        case .forwarded: return withDraft(await headless.forwarder.forward(request, session: session?.id), for: request)
         case .refused(let reason):
             return ControlResponse(ok: false, error: HeadlessCatalog.refusal(request.cmd, reason))
         case .served, .job: return await ControlDispatcher(actions: self).dispatch(request) ?? refuse(request.cmd)
         }
+    }
+
+    /// A served page the Mac answers as dismissed carries the draft it posted here, which the Mac never saw.
+    private func withDraft(_ response: ControlResponse, for request: ControlRequest) -> ControlResponse {
+        guard request.cmd == .sessionOverlayResult, let page = request.args?.page,
+              let outcome = response.result?.pageOutcome, outcome.outcome == .dismissed, outcome.value == nil,
+              let draft = headless.pages.draftValue(page: page) else { return response }
+        return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: outcome.pageID, outcome: .dismissed,
+                                                                                                   value: draft)))
     }
 
     /// An `--html` page is a file here and is drawn on the Mac, so the Mac loads it from this origin's page
@@ -574,11 +583,7 @@ public final class HeadlessActions: ControlActions {
             if let cwd = options.cwd, !cwd.hasPrefix("/") {
                 return ControlResponse(ok: false, error: "overlay --cwd must be an absolute path on this origin")
             }
-            let stored = session.effectiveCwd
-            let context = OverlayLaunchContext(command: options.command,
-                                               cwd: options.cwd ?? (stored.isEmpty ? NSHomeDirectory() : stored),
-                                               sessionEnvironment: headless.overlayEnvironment(for: session, in: store))
-            switch store.openRemoteOverlay(session.id, options: options, context: context, requireFollower: false) {
+            switch headless.openProgramOverlay(session, in: store, options: options) {
             case .notPresented:
                 return ControlResponse(ok: false, error: "session.overlay.open cannot run a program: no Mac is presenting this session")
             case .slotTaken:
@@ -590,7 +595,6 @@ public final class HeadlessActions: ControlActions {
             case .pointsUnsupported:
                 return ControlResponse(ok: false, error: OverlayPointError.remote)
             case .opened:
-                headless.scheduleOverlayJobExpiry(after: OverlayJobs.launchWindow)
                 return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString))
             }
         }
@@ -598,7 +602,9 @@ public final class HeadlessActions: ControlActions {
 
     public func closeSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {
         withSession(target, window: window) { store, session in
-            guard store.closeRemoteOverlay(session.id, pane: pane) else { return ControlResponse(ok: false, error: "no overlay") }
+            let waiting = headless.respawns.isWaiting(session: session.id, pane: pane)
+            headless.respawns.forget(session: session.id, pane: pane)
+            guard store.closeRemoteOverlay(session.id, pane: pane) || waiting else { return ControlResponse(ok: false, error: "no overlay") }
             return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString))
         }
     }
@@ -640,6 +646,9 @@ public final class HeadlessActions: ControlActions {
     }
     public func submitSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
         refuse(.sessionOverlaySubmit)
+    }
+    public func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
+        refuse(.sessionOverlayDraft)
     }
 
     public func copySessionOverlaySelection(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {

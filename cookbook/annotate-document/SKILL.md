@@ -49,10 +49,12 @@ The call's exit status and stdout carry the result:
   `--notes`. Empty stdout means the user submitted with no notes: the review is done. With `--notes` a submit
   with no notes and no replies is a JSON object whose lists are both empty.
 - exit 2: the user cancelled. Stop, change nothing.
+- exit 3: the user closed the page without Submit, and stdout is what was typed so far, in the exit 0 form. Act on
+  it as a partial answer and ask about what it leaves open. An agterm without drafts closes such a page as exit 2.
 - exit 1: report the stderr text verbatim.
 
 Whenever the task ended without that result (killed, timed out, lost), read the backup file. It holds the
-annotations once the waiter recorded the answer (empty for no notes, a JSON object with `--notes`), `dismissed` for a cancel, or
+annotations once the waiter recorded the answer (empty for no notes, a JSON object with `--notes`), `dismissed` for a cancel, `partial` and the typed notes on the next lines for a close without Submit, or
 `pending <page-id>`, the last state the waiter recorded. A pending line does not prove the page is still
 open: run `"${CLAUDE_SKILL_DIR}/scripts/webrev.py" result <page-id>`, which may already return the final
 answer, since agterm keeps the outcome after the page closes (same exit codes, 1 while still pending).

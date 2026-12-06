@@ -132,6 +132,7 @@ public enum OverlayHtmlError {
     public static let noResult = "no overlay result: the slot holds an html page"
     public static let noRead = "no overlay to read: the slot holds an html page"
     public static let submitValue = "session.overlay.submit requires a value"
+    public static let draftValue = "session.overlay.draft requires a value"
     public static let invalidPageID = "invalid page id"
     /// unknownPage: no page with that id was opened, or its outcome aged out of the retained results.
     public static let unknownPage = "no such page"
@@ -175,4 +176,9 @@ public enum OverlayPointError {
 /// broken notification path (issue #286). Shared so wording and matchers cannot drift.
 public enum ControlNotify {
     public static let bannersOffNote = "badge updated, but \"Show notification banners\" is off, so no banner was posted"
+}
+
+/// OverlayRespawnError holds the refusal of `session.overlay.open --respawn` without a program (fork only).
+public enum OverlayRespawnError {
+    public static let needsCommand = "session.overlay.open: --respawn requires COMMAND"
 }

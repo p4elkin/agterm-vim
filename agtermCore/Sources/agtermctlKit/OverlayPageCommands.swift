@@ -44,6 +44,23 @@ extension Session.Overlay {
         }
     }
 
+    struct Draft: RequestCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Keep a value as an HTML overlay's draft and leave it open; a close then ends it dismissed with the draft as its value.")
+        @Option(name: .long, help: "What the page has typed so far; empty drops the kept draft.") var value: String
+        @Option(name: .long, help: "Keep it for that split pane's page (primary/left/top or split/right/bottom); omit for the session-wide overlay.")
+        var pane: String?
+        @OptionGroup var target: TargetOptions
+        @OptionGroup var options: ClientOptions
+
+        func validate() throws { try Session.Overlay.validatePane(pane) }
+
+        func makeRequest() throws -> ControlRequest {
+            ControlRequest(cmd: .sessionOverlayDraft, target: target.target,
+                           args: options.withWindow(ControlArgs(pane: pane, value: value)))
+        }
+    }
+
     struct Navigate: RequestCommand {
         static let configuration = CommandConfiguration(
             abstract: "Step an HTML overlay's history, open it in the browser, or reveal its current file in Finder.")

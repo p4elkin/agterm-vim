@@ -1314,7 +1314,10 @@ error keeps those names for compatibility.
   `no mirrors older than N days`. JSON: `result.rebasedMirrors` with `removed[]` and `kept[]` (the same
   nodes plus `ideData` and, for a failed removal, `error`), `dryRun`, and `olderThanDays`, the age used.
   The IDE start runs the same prune by the setting.
-- `session overlay open <command> [--cwd DIR] [--wait] [--block] [--size-percent N [--width PT] [--height PT]] [--background-color #rrggbb] [--follow] [--pane left|right] [--target] [--window W]`
+- `session overlay open <command> [--cwd DIR] [--wait] [--respawn] [--block] [--size-percent N [--width PT] [--height PT]] [--background-color #rrggbb] [--follow] [--pane left|right] [--target] [--window W]`
+  `--respawn` (fork only) acts on a headless origin: when the presenting Mac loses its link (a laptop that slept),
+  the program opens again for the next presenter. A close or the program's own exit ends it; `--respawn` with a page
+  is refused (`--respawn requires COMMAND`).
   — run `command` in an ephemeral terminal on top of the session; it closes when the command exits.
   `command` runs through `sh -c` (so shell operators DO work here) but with the app's GUI `PATH` (no
   `/opt/homebrew/bin`), so a bare Homebrew or other non-default binary fails with exit 127 — the overlay
@@ -1691,6 +1694,11 @@ error keeps those names for compatibility.
   with TEXT (empty is a real answer) and close it, as its `session.overlay.submit` control does; a
   `--block` caller prints the outcome JSON carrying it. Errors `no overlay`, `the overlay is not an html page`, and on the presenting
   Mac, for a page shown there for another Mac, `submit on the Mac that opened the page` (the page stays open).
+- `session overlay draft --value TEXT [--pane left|right] [--target] [--window W]` (fork only) — keep TEXT as the
+  draft of the HTML page in the slot and leave it open (`session.overlay.draft`): a close then ends the page `dismissed`
+  with `value` set to the draft, and an empty TEXT drops it. A submit replaces it. webrev pages send it as you type, so
+  closing one without Submit hands back the notes. A page served by a headless origin posts its draft to
+  `/<token>/.agterm/draft` instead. An agterm without the command refuses it and the page stays open.
 - `session overlay result [--pane left|right] [--target] [--window W]` — returns `result.exitCode` once
   the overlay has closed. Errors `overlay still running` while up, `no overlay result` if none ran.
   `--pane` reads that pane's overlay; omit it for the session-wide one. A HUD runs the app's own painter,
