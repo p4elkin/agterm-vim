@@ -657,7 +657,7 @@ extension Session.Overlay.Open {
             }
         }
         if let file, RebasedFileTarget(spec: file) == nil { throw ValidationError("invalid --file target") }
-        if respawn { throw ValidationError(OverlayRespawnError.needsCommand) }
+        if respawn { throw ValidationError(OverlayRespawnError.withRebased) }
         if command != nil || html != nil || url != nil || image != nil || companion || page || wait || block || javascript || navigation
             || chromeless || persistent || browse || backgroundColor != nil {
             throw ValidationError("--rebased cannot be combined with COMMAND, page, wait, block, or background options")

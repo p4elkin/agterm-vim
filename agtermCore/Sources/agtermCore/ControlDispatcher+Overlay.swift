@@ -34,7 +34,7 @@ extension ControlDispatcher {
             case .rebased: page = nil; rebased = true
             }
             if request.args?.respawn == true, page != nil || rebased {
-                return ControlResponse(ok: false, error: OverlayRespawnError.needsCommand)
+                return ControlResponse(ok: false, error: rebased ? OverlayRespawnError.withRebased : OverlayRespawnError.needsCommand)
             }
             let rebasedDiff: RebasedDiff?
             if case .diff(let diff, _) = rebasedView { rebasedDiff = diff } else { rebasedDiff = nil }

@@ -213,14 +213,19 @@ struct ControlDispatcherOverlayTests {
         program.respawn = true
         var page = ControlArgs(html: "/tmp/a.html")
         page.respawn = true
+        var rebased = ControlArgs()
+        rebased.rebased = true
+        rebased.respawn = true
 
         _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayOpen, target: "session", args: program))
         let refused = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayOpen, target: "session", args: page))
+        let refusedRebased = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayOpen, target: "session", args: rebased))
 
         guard case .overlayOpen(_, _, let options) = actions.calls.first else { Issue.record("no open"); return }
         #expect(options.respawn)
         #expect(actions.calls.count == 1)
         #expect(refused == ControlResponse(ok: false, error: OverlayRespawnError.needsCommand))
+        #expect(refusedRebased == ControlResponse(ok: false, error: OverlayRespawnError.withRebased))
     }
 
     @Test func sessionOverlayOpenDefaultsFollowToFalseWhenOmitted() async {

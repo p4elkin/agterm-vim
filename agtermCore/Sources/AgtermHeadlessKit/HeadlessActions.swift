@@ -43,7 +43,7 @@ public final class HeadlessActions: ControlActions {
         let session = headless.resolve(request.target)?.1
         let pane = request.args?.pane.flatMap(OverlayPane.init(controlName:))
         if request.cmd == .sessionOverlayOpen, request.args?.rebased != true, let html = request.args?.html {
-            return await openServedPage(request, html: html, session: session?.id)
+            return opened(await openServedPage(request, html: html, session: session?.id), for: request, session: session?.id)
         }
         if request.cmd == .sessionOverlayResult, let page = request.args?.page,
            let value = headless.pages.submittedValue(page: page) {
@@ -54,24 +54,33 @@ public final class HeadlessActions: ControlActions {
         // a --respawn job waiting for a presenter has no slot, and only this origin can drop it
         let waiting = request.cmd == .sessionOverlayClose && session.map { headless.respawns.isWaiting(session: $0.id, pane: pane) } == true
         switch ForwardPolicy.route(request, holdsJob: session?.remoteOverlays.slot(pane) != nil || waiting) {
-        case .forwarded: return withDraft(await headless.forwarder.forward(request, session: session?.id), for: request)
+        case .forwarded:
+            let response = await headless.forwarder.forward(request, session: session?.id)
+            return withDraft(opened(response, for: request, session: session?.id), for: request)
         case .refused(let reason):
             return ControlResponse(ok: false, error: HeadlessCatalog.refusal(request.cmd, reason))
         case .served, .job: return await ControlDispatcher(actions: self).dispatch(request) ?? refuse(request.cmd)
         }
     }
 
+    /// A page or a Rebased view the presenting Mac opened on a slot replaces the `--respawn` job waiting there.
+    private func opened(_ response: ControlResponse, for request: ControlRequest, session: UUID?) -> ControlResponse {
+        guard request.cmd == .sessionOverlayOpen, response.ok, let session else { return response }
+        headless.overlayOpened(session: session, pane: request.args?.pane.flatMap(OverlayPane.init(controlName:)))
+        return response
+    }
+
     /// A served page the Mac answers as dismissed carries the submit or the draft it posted here, which the Mac never
-    /// saw; a submit can land while the poll is forwarded.
+    /// saw; a submit can land while the poll is forwarded, and wins over any draft, the Mac's own included.
     private func withDraft(_ response: ControlResponse, for request: ControlRequest) -> ControlResponse {
         guard request.cmd == .sessionOverlayResult, let page = request.args?.page,
-              let outcome = response.result?.pageOutcome, outcome.outcome == .dismissed, outcome.value == nil else { return response }
+              let outcome = response.result?.pageOutcome, outcome.outcome == .dismissed else { return response }
         if let value = headless.pages.submittedValue(page: page) {
             headless.forwarder.markEnded(page: page)
             return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
                                                                                                        value: value)))
         }
-        guard let draft = headless.pages.draftValue(page: page) else { return response }
+        guard outcome.value == nil, let draft = headless.pages.draftValue(page: page) else { return response }
         return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: outcome.pageID, outcome: .dismissed,
                                                                                                    value: draft)))
     }

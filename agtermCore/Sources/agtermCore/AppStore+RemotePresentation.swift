@@ -261,9 +261,11 @@ extension AppStore {
             pane = role
         }
         // a replica cut off from its stream holds the slot until its job ssh notices the dead link; the origin's
-        // next job replaces it
+        // next job replaces it. agterm-server re-offers a withdrawn job under its old id: that close is no news to
+        // the origin, and the job's ssh lease is the new replica's, so the orphan goes without reporting
         if let orphan = session.overlayReplicas.first(where: { $0.pane == pane })?.replica, orphan.orphaned {
-            closeReplicaOverlay(orphan.job, forSession: id)
+            if orphan.job == overlay.job { session.clearOverlayReplica(pane: pane) }
+            if let pane { closePaneOverlay(id, pane: pane) } else { closeOverlay(id) }
         }
         if let pane {
             guard openPaneOverlay(id, pane: pane, command: command, wait: overlay.wait,

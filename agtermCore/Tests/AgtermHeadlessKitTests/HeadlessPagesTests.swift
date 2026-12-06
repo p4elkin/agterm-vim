@@ -385,8 +385,9 @@ struct HeadlessPagesTests {
         #expect(presenter.forwards.count == 1)
     }
 
-    @Test(arguments: [false, true])
-    func aServedPageTheMacDismissedAnswersWithItsDraftOrASubmitThatCrossedThePoll(_ submitDuringPoll: Bool) async throws {
+    /// The Mac's dismissed may carry a draft a caller set there; a submit that crossed the poll still wins.
+    @Test(arguments: [(false, nil), (true, nil), (true, "old")] as [(Bool, String?)])
+    func aServedPageTheMacDismissedAnswersWithItsDraftOrASubmitThatCrossedThePoll(_ submitDuringPoll: Bool, _ macDraft: String?) async throws {
         let folder = try Folder()
         let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
         defer { fixture.cleanUp() }
@@ -407,7 +408,8 @@ struct HeadlessPagesTests {
         let result = Task { await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: "page-1"))) }
         for _ in 0..<200 where presenter.forwards.count < 2 { await Task.yield() }
         if submitDuringPoll { #expect(fixture.headless.pages.submit(token: token, value: "final") == .recorded) }
-        presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed))), to: 1)
+        presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed,
+                                                                                                           value: macDraft))), to: 1)
 
         let expected = submitDuringPoll ? ControlHtmlPageOutcome(pageID: "page-1", outcome: .submitted, value: "final")
             : ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed, value: "typed")

@@ -86,7 +86,9 @@ publishes the file's folder (or `--cwd`) in `HeadlessPages` under a random token
   request has 30 s to arrive.
 - The page then closes itself with `window.close()`, which ends a `--js` page's overlay on the Mac as `dismissed`;
   the origin never closes it, since a pane address can name another overlay after a swap or a presenter change.
-  Cancel is `window.close()` alone. webrev's `shared.js` is the one client, and it always opens with `--js`.
+  Cancel posts an empty draft, then `window.close()`; it stays open when that post fails while a draft may be kept
+  (an earlier post landed, or the failure is not a 4xx). webrev's `shared.js` is the one client, and it always
+  opens with `--js`.
 - A submit is kept in `HeadlessPages` by page id, apart from the tokens: a closed session or an evicted token keeps
   it, at most 64 with the oldest dropped. It answers `overlay result --page` here before any forward, so the
   Mac's `dismissed` never reaches the caller. The token limit drops submitted pages before open ones.
@@ -129,16 +131,23 @@ A program overlay takes the Mac origin's job path ([[control-api]], Remote sessi
   generation goes stale and its reconnect gets a new one, so its surface's late close never matches the owner.
   While the owner still presents, a cancelled job waits for a presenter change (`onPresenterChanged`), since that
   owner's close may still be on its way. A job ending under a newer presenter opens again on its own slot only.
-  A presenter change closes every slot on the departing presenter (`onPresenterWillChange`); those jobs are marked
-  handed on, so on a `presenter.take` the old Mac's echoed `overlayClosed` is ignored and the job reopens on the
-  new presenter in either frame order.
+  A presenter change closes every slot on the departing presenter (`onPresenterWillChange`); the jobs that presenter
+  owns are marked handed on, so on a `presenter.take` the old Mac's echoed `overlayClosed` is ignored and the job
+  reopens on the new presenter in either frame order. A handed-on job also reopens when its cancel arrives after
+  the old presenter took the role back (the taker stalled, left or was taken from), since no close of its own is on
+  the way.
   A close on the origin forgets the slot, a waiting job included (`respond(to:)` counts it as held, so the close is
-  served, not forwarded), and so does any later open there. A program's own exit or a launch failure ends it.
+  served, not forwarded). Any later open there replaces the waiting job: a program open takes it out before its
+  request goes out, since a presenter that request stalls hands the role on and the next one would reopen it, and
+  puts it back only when the open fails; an `--html`, `--url` or `--rebased` open the Mac answers ok drops it
+  (`Headless.overlayOpened`). A program's own exit or a launch failure ends it.
   A job's ssh killed under a live stream reports its close, so it does not reopen.
   Pane changes follow `remoteOverlays`: a split close forgets the right pane's job, a primary close forgets the left
   one and moves the right one left, a swap swaps them, and a session closing (`Headless.dropSession`) drops all.
-  An open whose request drops a stalled presenter ends the job before it is armed, so the arm re-reads it; a reopen
-  that finds no presenter waits again (`park`).
+  An open whose request drops a stalled presenter ends the job before it is armed, so the arm re-reads it. A reopen
+  that finds no presenter waits again (`park`): this origin's store is not `headless`, so `openRemoteOverlay`
+  answers `.notPresented` with no viewer instead of holding an unpresented job; an earlier reopen in the same pass
+  that stalls the only presenter gets there.
   Read-back: the tree's `remoteOverlays` node shows a respawned job like any other, with a new `job`; a job waiting
   for a presenter shows no node, and nothing marks an open as `--respawn`, since it changes only what a lost link
   does later.

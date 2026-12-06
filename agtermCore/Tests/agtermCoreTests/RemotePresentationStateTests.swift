@@ -1023,6 +1023,24 @@ struct RemotePresentationStateTests {
         #expect(session.overlayReplicas.first?.replica.orphaned == false)
     }
 
+    /// agterm-server re-offers a withdrawn job under its old id: the orphan's close is no news to the origin.
+    @Test(arguments: [false, true])
+    func anOrphanReplacedByItsOwnJobReportsNoClose(_ paneReplica: Bool) throws {
+        let (store, session) = try attached()
+        store.setRemoteConnection(.connected, forSession: session.id)
+        let closed = Closed()
+        let pane: PresentationPane? = paneReplica ? .identity(Self.remoteRight) : nil
+        show(overlay(pane: pane), in: store, session, closed: closed)
+        store.setRemoteConnection(.failed("exit 255"), forSession: session.id)
+        store.setRemoteConnection(.connected, forSession: session.id)
+
+        #expect(show(overlay(pane: pane), in: store, session, closed: closed))
+
+        #expect(closed.jobs.isEmpty)
+        #expect(session.overlayReplicas.map(\.replica.job) == ["j1"])
+        #expect(session.overlayReplicas.first?.replica.orphaned == false)
+    }
+
     @Test func aLiveOverlayStillRefusesTheOriginsNextJob() throws {
         let (store, session) = try attached()
         store.setRemoteConnection(.connected, forSession: session.id)

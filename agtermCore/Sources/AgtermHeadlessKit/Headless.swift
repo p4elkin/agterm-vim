@@ -97,8 +97,10 @@ public final class Headless {
         hub.onPresenterWillChange = { [weak self] id in
             self?.forwarder.presenterGone(session: id)
             guard let self, let session = self.library.store(forSession: id)?.session(withID: id) else { return }
+            let departing = hub.presenter(of: id)
             for slot in session.remoteOverlays.slots {
-                respawns.handOn(job: slot.job)
+                // the close reaches the departing presenter only, so only its own jobs are handed on
+                if slot.owner == departing { respawns.handOn(job: slot.job) }
                 hub.sendToPresenter(.overlayClose(PresentationOverlayChange(job: slot.job)), session: id)
             }
             guard let ask = session.askPending, let owner = session.askRemoteOwner else { return }

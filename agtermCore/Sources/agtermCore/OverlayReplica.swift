@@ -30,6 +30,17 @@ extension Session {
         return paneOverlayRole(of: surface).flatMap { paneOverlay($0)?.replica } != nil
     }
 
+    /// Unmarks the overlay in `pane`'s slot, so its close no longer reports to the origin.
+    func clearOverlayReplica(pane: OverlayPane?) {
+        guard let pane else {
+            overlayReplica = nil
+            return
+        }
+        var overlay = paneOverlay(pane)
+        overlay?.replica = nil
+        setPaneOverlay(overlay, pane: pane)
+    }
+
     func setOverlayReplica(_ replica: OverlayReplica, pane: OverlayPane?) {
         guard let pane else {
             overlayReplica = replica

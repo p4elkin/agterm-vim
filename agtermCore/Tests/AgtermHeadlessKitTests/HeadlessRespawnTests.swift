@@ -3,12 +3,20 @@ import Testing
 import agtermCore
 @testable import AgtermHeadlessKit
 
+/// A viewer whose frames a test reads back.
+@MainActor
+private protocol Recorded: AnyObject {
+    var bodies: [PresentationFrame.Body] { get }
+}
+
+extension HeadlessForwarderTests.Presenter: Recorded {}
+
 @MainActor
 @Suite(.serialized)
 struct HeadlessRespawnTests {
     typealias Presenter = HeadlessForwarderTests.Presenter
 
-    private func requests(_ presenter: Presenter) -> [PresentationOverlay] {
+    private func requests(_ presenter: some Recorded) -> [PresentationOverlay] {
         presenter.bodies.compactMap { if case .overlayRequest(let overlay) = $0 { overlay } else { nil } }
     }
 
@@ -21,7 +29,7 @@ struct HeadlessRespawnTests {
     }
 
     /// A reader opened with `--respawn` over `pane`, claimed and running under `presenter`.
-    private func running(_ fixture: HeadlessActionFixture, _ presenter: Presenter, respawn: Bool = true, pane: String? = "right",
+    private func running(_ fixture: HeadlessActionFixture, _ presenter: some Recorded, respawn: Bool = true, pane: String? = "right",
                          command: String = "agterm-chat-reader") async throws -> (job: String, helper: ActionTestStreams.Job) {
         if pane == "right", fixture.session.splitSurface == nil { _ = try fixture.split() }
         let opened = try await fixture.dispatch(.sessionOverlayOpen) {
@@ -330,5 +338,95 @@ struct HeadlessRespawnTests {
         let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
 
         #expect(requests(next).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func aReaderHandedOnOpensAgainWhenItsPresenterTakesTheRoleBack(_ closeFirst: Bool) async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let old = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (job, helper) = try await running(fixture, old)
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        next.send(.presenterTake)
+        #expect(closes(old) == [job])
+
+        next.disconnect()
+        #expect(fixture.headless.hub.presenter(of: fixture.session.id) != nil)
+        if closeFirst { old.send(.overlayClosed(PresentationOverlayChange(job: job))) }
+        try helper.report(.canceled)
+        if !closeFirst { old.send(.overlayClosed(PresentationOverlayChange(job: job))) }
+
+        let again = try #require(requests(old).last)
+        #expect(requests(old).count == 2)
+        #expect(fixture.session.remoteOverlays.slot(.right)?.job == again.job)
+    }
+
+    /// A presenter that takes overlay requests until a test makes it stall on the next one.
+    private final class Choking: PresentationSink, Recorded {
+        var bodies: [PresentationFrame.Body] = []
+        var stalls = false
+        private var generation = 0
+
+        init(_ hub: PresentationHub, session: UUID) throws {
+            let id = try hub.subscribe(session: session, hello: PresentationHello(version: 1, kinds: ["forward"], mode: .presenter),
+                                       sink: self) { PresentationSnapshot(status: nil, hud: nil) }
+            hub.receive(PresentationFrame(gen: generation, rev: 0, body: .presenterAcquire), from: id)
+        }
+
+        func offer(_ frame: PresentationFrame) -> Bool {
+            generation = frame.gen
+            if stalls, case .overlayRequest = frame.body { return false }
+            bodies.append(frame.body)
+            return true
+        }
+
+        func close(_: PresentationHub.CloseReason) {}
+    }
+
+    @Test func aNewOpenWhoseRequestStallsThePresenterReplacesTheJobWaitingThere() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let first = try Choking(fixture.headless.hub, session: fixture.session.id)
+        let (_, reader) = try await running(fixture, first)
+        try reader.report(.canceled)
+        #expect(fixture.headless.respawns.isWaiting(session: fixture.session.id, pane: .right))
+        let next = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        first.stalls = true
+
+        #expect(try await fixture.dispatch(.sessionOverlayOpen) {
+            $0.command = "top"
+            $0.pane = "right"
+            $0.respawn = true
+        }.ok)
+
+        #expect(requests(next).compactMap { command(fixture, $0) } == ["top"])
+        #expect(fixture.session.remoteOverlays.slot(.right)?.job == requests(next).last?.job)
+    }
+
+    @Test(arguments: ["url", "rebased", "html"], [true, false])
+    func aForwardedOpenOnTheSlotDropsTheJobWaitingThere(_ kind: String, _ opened: Bool) async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let mac = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (_, reader) = try await running(fixture, mac)
+        try reader.report(.canceled)
+        #expect(fixture.headless.respawns.isWaiting(session: fixture.session.id, pane: .right))
+        let request = HeadlessRequests.request(.sessionOverlayOpen, target: fixture.session.id.uuidString) {
+            $0.pane = "right"
+            switch kind {
+            case "url": $0.url = "http://example.com"
+            case "rebased": $0.rebased = true; $0.cwd = "/home/s/repo"
+            default: $0.html = folder.path + "/report.html"
+            }
+        }
+
+        let answer = Task { await fixture.actions.respond(to: request) }
+        for _ in 0..<200 where mac.forwards.isEmpty { await Task.yield() }
+        mac.reply(opened ? ControlResponse(ok: true, result: ControlResult(id: fixture.session.id.uuidString))
+            : ControlResponse(ok: false, error: "slot taken"))
+        #expect(await answer.value.ok == opened)
+
+        #expect(fixture.headless.respawns.isWaiting(session: fixture.session.id, pane: .right) == !opened)
     }
 }

@@ -57,9 +57,15 @@ var draftKept = false;
 function postDraft(value) {
   if (bridged()) return agterm.request('session.overlay.draft', {args: {value}});
   return fetch('/' + location.pathname.split('/')[1] + '/.agterm/draft', {method: 'POST', body: value}).then((res) => {
-    if (!res.ok) throw new Error('draft failed: ' + res.status + ' ' + res.statusText);
+    if (res.ok) return;
+    const e = new Error('draft failed: ' + res.status + ' ' + res.statusText);
+    e.status = res.status;
+    throw e;
   });
 }
+// the answer of an agterm that keeps no draft here: the bridge refusing the command, or the origin refusing the post.
+// A lost connection or a server error is not one: a draft kept before a reload may still be there
+const keepsNoDraft = (e) => bridged() || (e && e.status >= 400 && e.status < 500);
 function sendDraft(value) {
   const sent = draftChain.then(() => postDraft(value)).then(() => { draftKept = value !== ''; });
   draftChain = sent.catch(() => {});
@@ -72,6 +78,12 @@ function draftValue() {
 function scheduleDraft() {
   clearTimeout(draftTimer);
   draftTimer = setTimeout(() => { draftTimer = null; sendDraft(draftValue()).catch(() => {}); }, 500);
+}
+// a reload restores saved notes, which may still be the kept draft: posting them at once, ahead of any Cancel in the
+// chain, tells Cancel whether this agterm keeps a draft
+function resendDraft() {
+  clearTimeout(draftTimer);
+  sendDraft(draftValue()).catch(() => {});
 }
 const clearSaved = () => {
   try { localStorage.removeItem(storeKey); localStorage.removeItem(storeKey + ':answers'); } catch (e) { /* storage is optional */ }
@@ -412,7 +424,7 @@ const cancel = () => {
   }
   clearTimeout(draftTimer);
   // a cancel discards: the kept draft goes first, or the close would hand it back; the page stays open while it cannot
-  sendDraft('').catch((e) => { if (draftKept) throw e; }).then(clearSaved)
+  sendDraft('').catch((e) => { if (draftKept || !keepsNoDraft(e)) throw e; }).then(clearSaved)
     .then(() => endPage('close')).then(() => closeUnbridged('Cancelled.')).catch(showError);
 };
 

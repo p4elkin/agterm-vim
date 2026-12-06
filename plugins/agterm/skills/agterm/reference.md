@@ -1318,7 +1318,8 @@ error keeps those names for compatibility.
   — run `command` in an ephemeral terminal on top of the session; it closes when the command exits.
   `--respawn` (fork only) acts on a headless origin: when the presenting Mac loses its link (a laptop that slept),
   or another Mac takes the presenter role, the program opens again for the next presenter. A close or the program's
-  own exit ends it; `--respawn` with a page or `--rebased` is refused (`--respawn requires COMMAND`).
+  own exit ends it; `--respawn` with a page is refused (`--respawn requires COMMAND`), and with `--rebased` as
+  `--respawn cannot be combined with --rebased`.
   `command` runs through `sh -c` (so shell operators DO work here) but with the app's GUI `PATH` (no
   `/opt/homebrew/bin`), so a bare Homebrew or other non-default binary fails with exit 127 — the overlay
   flashes open then vanishes and `session overlay result` reports 127; give an absolute path or wrap in

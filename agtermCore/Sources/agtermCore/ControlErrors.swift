@@ -178,7 +178,9 @@ public enum ControlNotify {
     public static let bannersOffNote = "badge updated, but \"Show notification banners\" is off, so no banner was posted"
 }
 
-/// OverlayRespawnError holds the refusal of `session.overlay.open --respawn` without a program (fork only).
+/// OverlayRespawnError holds the refusals of `session.overlay.open --respawn` without a program (fork only).
 public enum OverlayRespawnError {
     public static let needsCommand = "session.overlay.open: --respawn requires COMMAND"
+    /// `--rebased` takes no COMMAND, so asking for one would point at a fix that cannot work.
+    public static let withRebased = "session.overlay.open: --respawn cannot be combined with --rebased"
 }
