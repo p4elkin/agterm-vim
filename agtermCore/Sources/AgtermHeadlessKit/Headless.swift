@@ -98,9 +98,11 @@ public final class Headless {
             self?.forwarder.presenterGone(session: id)
             guard let self, let session = self.library.store(forSession: id)?.session(withID: id),
                   let departing = hub.presenter(of: id) else { return }
-            // each send names the departing presenter: one that stalls hands the role on before the loop ends
-            for slot in session.remoteOverlays.slots where slot.owner == departing {
-                respawns.handOn(job: slot.job)
+            // each send names the departing presenter: one that stalls hands the role on before the loop ends. Every slot
+            // is closed there, since a slot keeps the generation it was handed to and the same Mac may have reconnected
+            // since; a job of the departing or a gone generation is handed on
+            for slot in session.remoteOverlays.slots {
+                if slot.owner.map({ $0 == departing || !hub.isConnected(owner: $0) }) == true { respawns.handOn(job: slot.job) }
                 hub.send(.overlayClose(PresentationOverlayChange(job: slot.job)), toOwner: departing)
             }
             guard let ask = session.askPending, let owner = session.askRemoteOwner else { return }

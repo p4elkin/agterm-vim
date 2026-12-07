@@ -214,6 +214,32 @@ struct HeadlessRespawnTests {
         #expect(fixture.session.remoteOverlays.slot(.right)?.job == again.job)
     }
 
+    /// The Mac's stream drops and reconnects under a new generation while the job's ssh survives: the slot still names
+    /// the old generation, and a take must still close the job on that Mac and hand it to the taker.
+    @Test(arguments: [true, false])
+    func aTakeAfterTheMacReconnectedHandsItsReaderOnInEitherOrder(_ closeFirst: Bool) async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let before = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        let (job, helper) = try await running(fixture, before)
+        before.disconnect()
+        let reconnected = try Presenter(fixture.headless.hub, session: fixture.session.id)
+        #expect(fixture.session.remoteOverlays.slot(.right)?.job == job)
+        let taker = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        taker.send(.presenterTake)
+        #expect(closes(reconnected) == [job])
+        #expect(closes(taker).isEmpty)
+        if closeFirst { reconnected.send(.overlayClosed(PresentationOverlayChange(job: job))) }
+        try helper.report(.canceled)
+        if !closeFirst { reconnected.send(.overlayClosed(PresentationOverlayChange(job: job))) }
+
+        let again = try #require(requests(taker).last)
+        #expect(requests(taker).count == 1)
+        #expect(command(fixture, again) == "agterm-chat-reader")
+        #expect(fixture.session.remoteOverlays.slot(.right)?.job == again.job)
+    }
+
     @Test func aLateCancelOpensAgainOnlyItsOwnJob() async throws {
         let fixture = try HeadlessActionFixture()
         defer { fixture.cleanUp() }

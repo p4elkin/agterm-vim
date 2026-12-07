@@ -645,9 +645,9 @@ public final class HeadlessActions: ControlActions {
     /// The remote branch of the Mac's result: no overlay runs on a surface here.
     public func sessionOverlayResult(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {
         withSession(target, window: window) { _, session in
-            // a held surface whose program ended keeps its slot; a --respawn job waiting there opens again
-            let ended = session.remoteOverlays.slot(pane)?.ended == true && !headless.respawns.isWaiting(session: session.id, pane: pane)
-            if headless.holdsOverlayJob(session: session, pane: pane), !ended {
+            // a --respawn job waiting on the slot opens again; a held surface whose program ended keeps its slot
+            if headless.respawns.isWaiting(session: session.id, pane: pane)
+                || session.remoteOverlays.slot(pane).map({ !$0.ended }) == true {
                 return ControlResponse(ok: false, error: OverlayResultError.stillRunning)
             }
             let exitCode = pane.map { session.paneOverlayExitCode($0) } ?? session.overlayExitCode
