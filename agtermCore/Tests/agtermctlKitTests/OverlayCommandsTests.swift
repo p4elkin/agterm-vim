@@ -553,6 +553,16 @@ struct OverlayCommandsTests {
         #expect(rejects(["session", "overlay", "submit", "--value", "x", "--pane", "middle"]))
     }
 
+    @Test func overlaySendBuildsTheRequest() throws {
+        let send = try request(["session", "overlay", "send", "--value", "", "--pane", "right", "--target", "s"])
+        #expect(send.cmd == .sessionOverlaySend)
+        #expect(send.target == "s")
+        #expect(send.args?.value == "")
+        #expect(send.args?.pane == "right")
+        #expect(rejects(["session", "overlay", "send"]))
+        #expect(rejects(["session", "overlay", "send", "--value", "x", "--pane", "middle"]))
+    }
+
     @Test func resultWithAPageReadsThePageAndNoSession() throws {
         let req = try request(["session", "overlay", "result", "--page", "P1"])
         #expect(req.cmd == .sessionOverlayResult)
@@ -670,6 +680,20 @@ struct OverlayCommandsTests {
         try wire.runner(json: true).block(Self.open)
         #expect(wire.out.last == wire.lastLine)
         #expect(wire.lastLine.contains(#""pageOutcome""#))
+    }
+
+    @Test func resultPagePrintsSendFields() throws {
+        let sent = ControlHtmlPageOutcome(pageID: "P1", outcome: .pending, sends: 2, sent: "{\"notes\":[]}")
+        let wire = Wire([ControlResponse(ok: true, result: ControlResult(pageOutcome: sent)),
+                         Self.outcome(.pending)])
+        #expect(throws: ExitCode.failure) { try wire.runner().read("P1") }
+        let printed = try #require(wire.out.last)
+        #expect(try JSONDecoder().decode(ControlHtmlPageOutcome.self, from: Data(printed.utf8)) == sent)
+        #expect(printed.contains(#""sends":2"#))
+
+        #expect(throws: ExitCode.failure) { try wire.runner().read("P1") }
+        let before = try #require(wire.out.last)
+        #expect(!before.contains("sends") && !before.contains("sent"))
     }
 
     @Test func aOneShotReadOfAPendingPageExitsOne() throws {

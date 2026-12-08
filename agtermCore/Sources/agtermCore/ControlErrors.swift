@@ -120,6 +120,10 @@ public enum OverlayHtmlError {
     public static let remotePage = "page is shown on another Mac"
     /// replicaSubmit: a page shown here for another Mac is answered there, through the page itself.
     public static let replicaSubmit = "submit on the Mac that opened the page"
+    /// replicaSend: a page shown here for another Mac sends there, through the page itself.
+    public static let replicaSend = "send on the Mac that opened the page"
+    /// replicaDraft: a page shown here for another Mac keeps its draft there, through the page itself.
+    public static let replicaDraft = "draft on the Mac that opened the page"
     /// remoteLoopback: a loopback URL names this Mac, so the presenting Mac cannot load it.
     public static let remoteLoopback = "a loopback url names this Mac, so the Mac presenting the session cannot load it"
     public static let remoteTooLarge = "page too large to show on another Mac"
@@ -133,6 +137,7 @@ public enum OverlayHtmlError {
     public static let noRead = "no overlay to read: the slot holds an html page"
     public static let submitValue = "session.overlay.submit requires a value"
     public static let draftValue = "session.overlay.draft requires a value"
+    public static let sendValue = "session.overlay.send requires a value"
     public static let invalidPageID = "invalid page id"
     /// unknownPage: no page with that id was opened, or its outcome aged out of the retained results.
     public static let unknownPage = "no such page"

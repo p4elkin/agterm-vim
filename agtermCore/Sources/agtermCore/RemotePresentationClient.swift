@@ -491,7 +491,7 @@ public final class RemotePresentationClient {
         // an observer never presents, so it never takes a forwarded request either
         let kinds = observer ? Self.observerKinds
             : PresentationHub.supportedKinds.filter { acceptsFiles || $0 != PresentationHub.pageAcceptKind }
-                + (effects.controlForward == nil ? [] : ["forward"])
+                + (effects.controlForward == nil ? [] : ["forward"] + PresentationHub.forwardKinds.values.sorted())
         let hello = PresentationHello(version: PresentationCodec.version, kinds: kinds, mode: observer ? .mirror : .presenter)
         send(.hello(hello), on: opened)
     }

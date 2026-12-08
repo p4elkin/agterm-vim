@@ -31,6 +31,10 @@ publishes an empty body with only a warning on stderr.
   over. Before, the overlay was gone for good. `--respawn` with `--rebased` is refused by that name.
 - Closing a webrev page without Submit keeps what you typed: the page saves a draft as you go, and webrev returns it
   as a partial answer (exit 3). Cancel still discards. `session overlay draft` keeps a draft by hand.
+- `session overlay send` hands agterm an HTML page's notes while the page stays open, also from a page a headless
+  Linux session serves. `session overlay result --page` then answers `pending` with `sends`, the count, and `sent`,
+  the last notes; a page that never sent answers as before. A headless session whose presenting Mac predates the
+  command refuses it by name instead of dropping that Mac's link.
 
 ### Removed
 

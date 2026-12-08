@@ -61,6 +61,23 @@ extension Session.Overlay {
         }
     }
 
+    struct Send: RequestCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Hand agterm an HTML overlay's notes so far and leave it open; its pending result --page carries the last value and the count of sends.")
+        @Option(name: .long, help: "The page's full notes snapshot; empty is a real snapshot.") var value: String
+        @Option(name: .long, help: "Send for that split pane's page (primary/left/top or split/right/bottom); omit for the session-wide overlay.")
+        var pane: String?
+        @OptionGroup var target: TargetOptions
+        @OptionGroup var options: ClientOptions
+
+        func validate() throws { try Session.Overlay.validatePane(pane) }
+
+        func makeRequest() throws -> ControlRequest {
+            ControlRequest(cmd: .sessionOverlaySend, target: target.target,
+                           args: options.withWindow(ControlArgs(pane: pane, value: value)))
+        }
+    }
+
     struct Navigate: RequestCommand {
         static let configuration = CommandConfiguration(
             abstract: "Step an HTML overlay's history, open it in the browser, or reveal its current file in Finder.")

@@ -272,12 +272,14 @@ renumbering. Do not reintroduce a count anywhere.
 - `session.sleep`, `session.wake` (fork only, see "Sleeping remote rows" below)
 - `session.overlay.draft` (fork only, see `HtmlPageOutcomes` below and [[headless-origin]]'s `--html` pages), with
   the fork-only `session.overlay.open --respawn` ([[headless-origin]], Program overlays)
+- `session.overlay.send` (fork only, see `HtmlPageOutcomes` below and [[headless-origin]]'s `--html` pages)
 
 `session.pairing`, `overlay-redirect.toggle`, `session.mark` and the `session.bookmark` family exist
 only on this fork and are listed here alone — see "Left out on purpose" in [[overlay-redirect]] for why
 the bundled skill, `site/commands.html` and `README.md` leave them out.
-The `rebased.mirror` family, `session.sleep` / `.wake`, `session.overlay.draft` and `--respawn` are the exception: they
-are in the bundled skill, as `--rebased` already is, and stay out of `site/commands.html` and `README.md`.
+The `rebased.mirror` family, `session.sleep` / `.wake`, `session.overlay.draft`, `session.overlay.send` and `--respawn`
+are the exception: they are in the bundled skill, as `--rebased` already is, and stay out of `site/commands.html` and
+`README.md`.
 The synchronization contract below applies to upstream commands.
 
 `terminfo install` is a CLI-only command with no protocol counterpart, one of the local-only exemptions from the
@@ -1264,6 +1266,11 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `dismissed` for a page still pending, before `onRelease`, which the registry keeps sole ownership of.
   `session.overlay.draft` (fork only) keeps a pending page's typed-so-far value, which that `dismissed` carries as
   its `value`. That is its only read-back, a deliberate exemption: a draft is meant for a page that closes unsubmitted.
+  `session.overlay.send` (fork only) keeps a pending page's last notes snapshot and counts the sends; the `pending`
+  outcome carries them as `sent` and `sends`, both absent before the first send, and the page's end drops them.
+  `result --page` is its only read-back, the same exemption: nothing on `ControlSessionNode` changes.
+  They show on the page id of the Mac or origin that opened the page. A viewer Mac's local id for an attached page
+  stays a bare `pending`: the page's bridge send goes to the origin, and the viewer copies only the final outcome.
   A soft close stays pending through the grace period. The open reply carries `pageID` and tree
   `htmlOverlays` nodes carry `id`; `session.overlay.result --page` reads the outcome, and the CLI's
   `--html --block` polls it with pick's exit codes.
@@ -2941,7 +2948,9 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   keeps its program and closes when its ssh ends, held or not. A session leaving either store, soft close
   included, ends all of this before it goes, so undo brings back neither a reservation nor a replica.
 - A headless origin forwards what needs a window to the presenter: `control.forward {id, request}`, answered by
-  `control.forwarded {id, response}`. A viewer lists `forward` in its hello `kinds` only when it has the effect;
+  `control.forwarded {id, response}`. A viewer lists `forward` in its hello `kinds` only when it has the effect,
+  and with it each kind of `PresentationHub.forwardKinds`, which starts with `session.overlay.send`
+  (`session.overlay.draft` predates it and needs `forward` alone);
   `control.forwarded` from a mirror is dropped. `ControlServer+Forward.swift` re-checks `ForwardPolicy`, refuses
   a request carrying `command`, and requires the target to be the row's `remoteSession`. It runs the request on
   that row and its window and maps the row id in the reply back to the origin's. Pick and page polls keep their

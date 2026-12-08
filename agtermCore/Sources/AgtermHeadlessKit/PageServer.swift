@@ -136,6 +136,8 @@ public final class PageServer: @unchecked Sendable {
     static let submitEndpoint = "/.agterm/submit"
     /// What a served page posts what it has typed so far to, as often as it likes, until it submits.
     static let draftEndpoint = "/.agterm/draft"
+    /// What a served page posts its full notes snapshot to, as often as it likes, while it stays open.
+    static let sendEndpoint = "/.agterm/send"
     static let bodyLimit = 4 * 1024 * 1024
 
     static func response(to request: Request, body: Data, pages: HeadlessPages) -> Data {
@@ -155,15 +157,20 @@ public final class PageServer: @unchecked Sendable {
         return out
     }
 
-    /// `/<token>/.agterm/submit` or `/<token>/.agterm/draft`; any other POST is not found.
+    /// `/<token>/.agterm/submit`, `/<token>/.agterm/draft` or `/<token>/.agterm/send`; any other POST is not found.
     static func post(_ path: String, body: Data, pages: HeadlessPages) -> Data {
         let parts = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, parts[0].isEmpty, let slash = parts[1].firstIndex(of: "/") else { return status(404, "Not Found") }
         let endpoint = parts[1][slash...]
-        guard endpoint == submitEndpoint || endpoint == draftEndpoint else { return status(404, "Not Found") }
+        let record: (HeadlessPages, String, String) -> HeadlessPages.Submission
+        switch endpoint {
+        case submitEndpoint: record = { $0.submit(token: $1, value: $2) }
+        case draftEndpoint: record = { $0.draft(token: $1, value: $2) }
+        case sendEndpoint: record = { $0.send(token: $1, value: $2) }
+        default: return status(404, "Not Found")
+        }
         guard let value = String(data: body, encoding: .utf8) else { return status(400, "Bad Request") }
-        let token = String(parts[1][..<slash])
-        switch endpoint == submitEndpoint ? pages.submit(token: token, value: value) : pages.draft(token: token, value: value) {
+        switch record(pages, String(parts[1][..<slash]), value) {
         case .recorded: return Data(("HTTP/1.1 204 No Content\r\n" + commonHeaders + "\r\n").utf8)
         case .unknownPage: return status(404, "Not Found")
         case .alreadySubmitted: return status(409, "Conflict")

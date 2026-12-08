@@ -37,6 +37,16 @@ extension HtmlOverlayCommandFailure {
         case .pinned(let failure): return failure
         }
     }
+
+    /// message(for:) is `message`, worded for `command` where a replica's refusal names it.
+    public func message(for command: Command) -> String {
+        guard self == .replica else { return message }
+        switch command {
+        case .sessionOverlaySend: return OverlayHtmlError.replicaSend
+        case .sessionOverlayDraft: return OverlayHtmlError.replicaDraft
+        default: return message
+        }
+    }
 }
 
 /// TextLogFollowFailure is why `AppStore.setTextLogFollowing` refused.
@@ -205,8 +215,18 @@ extension AppStore {
 
     /// draftHtmlOverlay keeps `value` as the page's draft and leaves it open; a close then answers dismissed with it.
     public func draftHtmlOverlay(_ sessionID: UUID, pane: OverlayPane?, value: String) -> HtmlOverlayCommandFailure? {
+        keepPageValue(sessionID, pane: pane) { HtmlPageOutcomes.shared.draft($0, value: value) }
+    }
+
+    /// sendHtmlOverlay keeps `value` as the page's last sent snapshot and leaves it open; its pending result carries it.
+    public func sendHtmlOverlay(_ sessionID: UUID, pane: OverlayPane?, value: String) -> HtmlOverlayCommandFailure? {
+        keepPageValue(sessionID, pane: pane) { HtmlPageOutcomes.shared.send($0, value: value) }
+    }
+
+    /// A page this origin shows on another Mac keeps the value under its own page id, the one `result --page` reads.
+    private func keepPageValue(_ sessionID: UUID, pane: OverlayPane?, _ keep: (UUID) -> Bool) -> HtmlOverlayCommandFailure? {
         if let page = session(withID: sessionID)?.remoteOverlays.slot(pane)?.page {
-            HtmlPageOutcomes.shared.draft(page.overlay.id, value: value)
+            _ = keep(page.overlay.id)
             return nil
         }
         let page: HtmlOverlay
@@ -215,7 +235,7 @@ extension AppStore {
         case .failure(let failure): return failure
         }
         if page.replicaOf != nil { return .replica }
-        HtmlPageOutcomes.shared.draft(page.id, value: value)
+        _ = keep(page.id)
         return nil
     }
 

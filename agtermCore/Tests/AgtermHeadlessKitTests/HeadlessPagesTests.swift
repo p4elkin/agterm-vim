@@ -196,6 +196,89 @@ struct HeadlessPagesTests {
         #expect(pages.draft(token: token, value: "late") == .alreadySubmitted)
     }
 
+    @Test func sendCountsByBoundToken() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let bound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let other = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: bound, page: "page-1")
+        pages.bind(token: other, page: "page-2")
+
+        #expect(pages.sent(page: "page-1") == nil)
+        #expect(pages.send(token: bound, value: "one") == .recorded)
+        #expect(pages.send(token: bound, value: "") == .recorded)
+        #expect(pages.send(token: other, value: "elsewhere") == .recorded)
+
+        #expect(pages.sent(page: "page-1")?.count == 2)
+        #expect(pages.sent(page: "page-1")?.last == "")
+        #expect(pages.sent(page: "page-2")?.count == 1)
+        #expect(pages.sent(page: "page-2")?.last == "elsewhere")
+    }
+
+    @Test func sendsGoWithTheirPage() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let session = UUID()
+        let forgotten = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let closed = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: session))
+        let evicted = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let ended = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        for (bound, page) in [(forgotten, "forgotten"), (closed, "closed"), (evicted, "evicted"), (ended, "ended")] {
+            pages.bind(token: bound, page: page)
+            #expect(pages.send(token: bound, value: "notes") == .recorded)
+        }
+
+        pages.forget(token: forgotten)
+        pages.forget(session: session)
+        pages.dropSent(page: "ended")
+        for _ in 0..<(HeadlessPages.limit - 1) { _ = pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()) }
+
+        #expect(pages.sent(page: "forgotten") == nil)
+        #expect(pages.sent(page: "closed") == nil)
+        #expect(pages.sent(page: "evicted") == nil)
+        #expect(pages.sent(page: "ended") == nil)
+    }
+
+    @Test func manyOtherSendersDoNotResetAnOpenPagesCount() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let kept = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: kept, page: "kept")
+        #expect(pages.send(token: kept, value: "notes") == .recorded)
+        for index in 0..<HeadlessPages.limit {
+            let other = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+            pages.bind(token: other, page: "page-\(index)")
+            #expect(pages.send(token: other, value: "x") == .recorded)
+            #expect(pages.submit(token: other, value: "done") == .recorded)
+        }
+
+        #expect(pages.sent(page: "kept")?.count == 1)
+    }
+
+    @Test func sendBeforeBindIsUnknown() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let token = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+
+        #expect(pages.send(token: token, value: "early") == .unknownPage)
+        #expect(pages.send(token: "nope", value: "x") == .unknownPage)
+        pages.bind(token: token, page: "page-1")
+        #expect(pages.sent(page: "page-1") == nil)
+    }
+
+    @Test func sendAfterSubmitIsAlreadySubmitted() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let token = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: token, page: "page-1")
+        #expect(pages.send(token: token, value: "notes") == .recorded)
+
+        #expect(pages.submit(token: token, value: "final") == .recorded)
+
+        #expect(pages.send(token: token, value: "late") == .alreadySubmitted)
+        #expect(pages.sent(page: "page-1") == nil)
+    }
+
     @Test func aSubmittedPageLeavesNoPlaceInTheDraftLimit() throws {
         let folder = try Folder()
         let pages = HeadlessPages()
@@ -291,6 +374,29 @@ struct HeadlessPagesTests {
         #expect(pages.draftValue(page: "page-1") == "ab")
         #expect(pages.submit(token: token, value: "final") == .recorded)
         #expect(try fetch(server.port, "POST /\(token)/.agterm/draft HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
+            .hasPrefix("HTTP/1.1 409 Conflict\r\n"))
+    }
+
+    @Test func postSendAnswers204() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let server = PageServer(pages: pages, host: "127.0.0.1", port: 0)
+        defer { server.stop() }
+        let bound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let unbound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: bound, page: "page-1")
+        #expect(server.ensureListening() == nil)
+
+        for value in ["{\"notes\":[]}", ""] {
+            #expect(try fetch(server.port, "POST /\(bound)/.agterm/send HTTP/1.1\r\nContent-Length: \(value.utf8.count)\r\n\r\n\(value)")
+                .hasPrefix("HTTP/1.1 204 No Content\r\n"))
+        }
+        #expect(pages.sent(page: "page-1")?.count == 2)
+        #expect(pages.sent(page: "page-1")?.last == "")
+        #expect(try fetch(server.port, "POST /\(unbound)/.agterm/send HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
+            .hasPrefix("HTTP/1.1 404 Not Found\r\n"))
+        #expect(pages.submit(token: bound, value: "final") == .recorded)
+        #expect(try fetch(server.port, "POST /\(bound)/.agterm/send HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
             .hasPrefix("HTTP/1.1 409 Conflict\r\n"))
     }
 

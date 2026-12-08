@@ -8,16 +8,21 @@ public enum ControlHtmlPageOutcomeState: String, Codable, Sendable, CaseIterable
 }
 
 /// ControlHtmlPageOutcome is the wire payload of `session.overlay.result --page`; `value` is the submitted answer,
-/// which may be empty, or on a dismissed page the draft it last kept.
+/// which may be empty, or on a dismissed page the draft it last kept. A pending page that sent its notes carries
+/// how many sends there were and the last one; both are absent before the first send.
 public struct ControlHtmlPageOutcome: Codable, Sendable, Equatable {
     public let pageID: String
     public let outcome: ControlHtmlPageOutcomeState
     public let value: String?
+    public let sends: Int?
+    public let sent: String?
 
-    public init(pageID: String, outcome: ControlHtmlPageOutcomeState, value: String? = nil) {
+    public init(pageID: String, outcome: ControlHtmlPageOutcomeState, value: String? = nil, sends: Int? = nil, sent: String? = nil) {
         self.pageID = pageID
         self.outcome = outcome
         self.value = value
+        self.sends = sends
+        self.sent = sent
     }
 }
 
@@ -31,6 +36,7 @@ public final class HtmlPageOutcomes {
 
     private var pending: Set<UUID> = []
     private var drafts: [UUID: String] = [:]
+    private var sends: [UUID: (count: Int, last: String)] = [:]
     private var finished: [(id: UUID, outcome: ControlHtmlPageOutcome)] = []
 
     init() {}
@@ -52,6 +58,14 @@ public final class HtmlPageOutcomes {
         return true
     }
 
+    /// send keeps `value` as a pending page's last sent snapshot and counts it; an empty value is a real snapshot.
+    /// False when the page is not waiting.
+    @discardableResult func send(_ id: UUID, value: String) -> Bool {
+        guard pending.contains(id) else { return false }
+        sends[id] = ((sends[id]?.count ?? 0) + 1, value)
+        return true
+    }
+
     func dismiss(_ id: UUID, draft: String? = nil) {
         _ = finish(id, ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed, value: draft ?? drafts[id]))
     }
@@ -67,7 +81,9 @@ public final class HtmlPageOutcomes {
     }
 
     public func outcome(for id: UUID) -> ControlHtmlPageOutcome? {
-        if pending.contains(id) { return ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .pending) }
+        if pending.contains(id) {
+            return ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .pending, sends: sends[id]?.count, sent: sends[id]?.last)
+        }
         return finished.last { $0.id == id }?.outcome
     }
 
@@ -80,6 +96,7 @@ public final class HtmlPageOutcomes {
     private func finish(_ id: UUID, _ outcome: ControlHtmlPageOutcome) -> Bool {
         guard pending.remove(id) != nil else { return false }
         drafts[id] = nil
+        sends[id] = nil
         finished.append((id, outcome))
         if finished.count > Self.retainedLimit { finished.removeFirst(finished.count - Self.retainedLimit) }
         return true

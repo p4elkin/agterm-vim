@@ -56,7 +56,8 @@ struct HeadlessCatalogTests {
     }
 
     @Test(arguments: [
-        "session.overlay.reload", "session.overlay.navigate", "session.overlay.submit", "session.overlay.draft", "session.overlay.copy",
+        "session.overlay.reload", "session.overlay.navigate", "session.overlay.submit", "session.overlay.draft", "session.overlay.send",
+        "session.overlay.copy",
         "session.overlay.text", "pick.open", "pick.result", "pick.cancel",
         "session.flag", "session.tint", "session.info", "session.select", "session.reveal", "session.focus", "session.background",
         "session.copy", "session.paste", "session.selectall", "session.search",

@@ -115,6 +115,33 @@ struct HeadlessForwarderTests {
         #expect(old.forwards.isEmpty)
     }
 
+    @Test func aPresenterTooOldForSendIsRefusedAndKeepsItsLink() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let request = HeadlessRequests.request(.sessionOverlaySend, target: fixture.session.id.uuidString) { $0.value = "notes" }
+        let old = try Presenter(fixture.headless.hub, session: fixture.session.id)
+
+        #expect(await fixture.actions.respond(to: request).error
+            == "session.overlay.send cannot be forwarded: the presenting Mac is too old for it")
+        #expect(old.forwards.isEmpty)
+        #expect(fixture.headless.hub.hasPresenter(session: fixture.session.id))
+    }
+
+    @Test func aPresenterListingSendTakesTheForward() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+        let kind = try #require(PresentationHub.forwardKinds[.sessionOverlaySend])
+        let presenter = try Presenter(fixture.headless.hub, session: fixture.session.id, kinds: ["forward", kind])
+        let answer = respond(fixture, HeadlessRequests.request(.sessionOverlaySend, target: fixture.session.id.uuidString) {
+            $0.value = "notes"
+        })
+        await settle { !presenter.forwards.isEmpty }
+
+        #expect(presenter.forwards.first?.request.cmd == .sessionOverlaySend)
+        presenter.reply(ControlResponse(ok: true))
+        #expect(await answer.value.ok)
+    }
+
     @Test func aRequestOverTheFrameLimitIsRefusedBeforeSending() async throws {
         let fixture = try HeadlessActionFixture()
         defer { fixture.cleanUp() }

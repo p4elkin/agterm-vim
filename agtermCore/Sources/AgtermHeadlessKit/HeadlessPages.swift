@@ -34,6 +34,8 @@ public final class HeadlessPages: @unchecked Sendable {
         let order: Int
         var page: String?
         var submitted = false
+        /// How often the page sent and its last snapshot, kept with the entry so the page's own end drops it.
+        var sent: (count: Int, last: String)?
     }
 
     private let lock = NSLock()
@@ -106,6 +108,7 @@ public final class HeadlessPages: @unchecked Sendable {
         submissions[page] = value
         drafts[page] = nil
         draftOrder.removeAll { $0 == page }
+        entries[token]?.sent = nil
         submissionOrder.append(page)
         if submissionOrder.count > Self.limit { submissions[submissionOrder.removeFirst()] = nil }
         return .recorded
@@ -127,6 +130,31 @@ public final class HeadlessPages: @unchecked Sendable {
         draftOrder.append(page)
         if draftOrder.count > Self.limit { drafts[draftOrder.removeFirst()] = nil }
         return .recorded
+    }
+
+    /// Keeps the notes snapshot the page published under `token` sent and counts it, until it submits; an empty value
+    /// is a real snapshot. The Mac never sees it, so a `pending` result here carries it.
+    public func send(token: String, value: String) -> Submission {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[token], let page = entry.page else { return .unknownPage }
+        guard !entry.submitted, submissions[page] == nil else { return .alreadySubmitted }
+        entries[token]?.sent = ((entry.sent?.count ?? 0) + 1, value)
+        return .recorded
+    }
+
+    /// How often a page sent here and its last snapshot, nil when it sent none, ended or its token is gone.
+    public func sent(page: String) -> (count: Int, last: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.values.first { $0.page == page }?.sent
+    }
+
+    /// Drops a page's sends once its result is no longer pending.
+    public func dropSent(page: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        for (token, entry) in entries where entry.page == page { entries[token]?.sent = nil }
     }
 
     /// The draft a page kept here, nil when it kept none or submitted.

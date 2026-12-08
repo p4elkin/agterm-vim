@@ -73,6 +73,9 @@ final class HeadlessForwarder {
         guard hub.presenterSupports("forward", session: session) else {
             return Self.refusal(request, "the presenting Mac does not support forwarding")
         }
+        guard presenterDecodes(request.cmd, session: session) else {
+            return Self.refusal(request, "the presenting Mac is too old for it")
+        }
         var sent = request
         sent.target = session.uuidString
         sent.args?.window = nil
@@ -119,10 +122,15 @@ final class HeadlessForwarder {
         case .silent:
             if hub.presenterGeneration(session: session) == generation { hub.dropPresenter(session: session) }
             let next = hub.presenterGeneration(session: session)
-            guard retry, hub.presenterSupports("forward", session: session),
+            guard retry, hub.presenterSupports("forward", session: session), presenterDecodes(request.cmd, session: session),
                   case .answered(let response) = await sendOnce(request, to: session) else { return (Self.left, next) }
             return (response, next)
         }
+    }
+
+    /// Whether `session`'s presenter knows `command`; one it cannot decode would drop the presenter's link.
+    private func presenterDecodes(_ command: Command, session: UUID) -> Bool {
+        PresentationHub.forwardKinds[command].map { hub.presenterSupports($0, session: session) } ?? true
     }
 
     private func sendOnce(_ request: ControlRequest, to session: UUID) async -> Reply {

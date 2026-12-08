@@ -91,6 +91,10 @@ public final class PresentationHub {
                                         leadReportKind, offerIdentityKind, endedKind, companionsKind, progressKind,
                                         jobProgressKind]
                                         + pageKinds + pickKinds
+    /// forwardKinds names the kind a presenter lists to take a forwarded command an older presenter's closed `Command`
+    /// cannot decode, which would drop its whole link. It starts with `session.overlay.send`; `session.overlay.draft`
+    /// predates it and is forwarded on `forward` alone.
+    public static let forwardKinds: [Command: String] = [.sessionOverlaySend: "forward.session.overlay.send"]
     /// progressKind is a viewer's capability of taking `session.progress` writes to the session's panes.
     public static let progressKind = "progress"
     /// jobProgressKind is a presenter's capability of taking `session.progress` writes to an overlay job it shows.

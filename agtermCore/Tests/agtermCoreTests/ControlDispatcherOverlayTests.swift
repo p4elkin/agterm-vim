@@ -289,6 +289,27 @@ struct ControlDispatcherOverlayTests {
         #expect(missing == ControlResponse(ok: false, error: OverlayHtmlError.draftValue))
     }
 
+    @Test func sendRequiresAValue() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+
+        let missing = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlaySend, target: "session"))
+
+        #expect(missing == ControlResponse(ok: false, error: OverlayHtmlError.sendValue))
+        #expect(actions.calls.isEmpty)
+    }
+
+    @Test func sendPassesPaneAndValueToActions() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+
+        let sent = await dispatcher.dispatch(ControlRequest(
+            cmd: .sessionOverlaySend, target: "session", args: ControlArgs(window: "win", pane: "right", value: "")))
+
+        #expect(sent == ControlResponse(ok: true))
+        #expect(actions.calls == [.overlaySend(target: "session", window: "win", pane: .right, value: "")])
+    }
+
     @Test func sessionOverlaySubmitRefusesAMissingValueOrABadPane() async {
         let actions = MockControlActions()
         let dispatcher = ControlDispatcher(actions: actions)

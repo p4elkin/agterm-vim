@@ -146,7 +146,16 @@ extension ServerActions {
     public func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
         withSession(target, window: window) { session in
             if let failure = store.draftHtmlOverlay(session.id, pane: pane, value: value) {
-                return ControlResponse(ok: false, error: failure.message)
+                return ControlResponse(ok: false, error: failure.message(for: .sessionOverlayDraft))
+            }
+            return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString))
+        }
+    }
+
+    public func sendSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
+        withSession(target, window: window) { session in
+            if let failure = store.sendHtmlOverlay(session.id, pane: pane, value: value) {
+                return ControlResponse(ok: false, error: failure.message(for: .sessionOverlaySend))
             }
             return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString))
         }
