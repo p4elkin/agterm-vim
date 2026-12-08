@@ -547,7 +547,7 @@ struct HeadlessActionsTests {
 
     /// Opens a served page bound to `page-1` and answers its token.
     private func servedPage(_ fixture: HeadlessActionFixture, _ folder: HeadlessPagesTests.Folder,
-                            _ presenter: HeadlessForwarderTests.Presenter) async throws -> String {
+                            _ presenter: HeadlessForwarderTests.Presenter, page: String = "page-1") async throws -> String {
         let target = fixture.session.id.uuidString
         let open = Task { await fixture.actions.respond(to: HeadlessRequests.request(.sessionOverlayOpen, target: target) {
             $0.html = folder.path + "/report.html"
@@ -555,15 +555,16 @@ struct HeadlessActionsTests {
         for _ in 0..<200 where presenter.forwards.isEmpty { await Task.yield() }
         let url = try #require(presenter.forwards.first?.request.args?.url)
         var opened = ControlResult(id: target)
-        opened.pageID = "page-1"
+        opened.pageID = page
         presenter.reply(ControlResponse(ok: true, result: opened))
         #expect(await open.value.ok)
         return String(url.split(separator: "/")[2])
     }
 
     private func forwardedResult(_ fixture: HeadlessActionFixture, _ presenter: HeadlessForwarderTests.Presenter,
-                                 answer: ControlHtmlPageOutcome, during: () -> Void = {}) async -> ControlHtmlPageOutcome? {
-        let result = Task { await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: "page-1"))) }
+                                 answer: ControlHtmlPageOutcome, page: String = "page-1",
+                                 during: () -> Void = {}) async -> ControlHtmlPageOutcome? {
+        let result = Task { await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: page))) }
         for _ in 0..<200 where presenter.forwards.count < 2 { await Task.yield() }
         during()
         presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: answer)), to: 1)
@@ -638,5 +639,142 @@ struct HeadlessActionsTests {
         let outcome = await forwardedResult(fixture, presenter, answer: mac)
 
         #expect(outcome == mac)
+    }
+
+    // MARK: the page inbox
+
+    private func push(_ fixture: HeadlessActionFixture, _ page: String, _ value: String) async -> ControlResponse {
+        await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayPush, args: ControlArgs(value: value, page: page)))
+    }
+
+    private func pull(_ fixture: HeadlessActionFixture, _ page: String, after: String? = nil) async -> ControlResponse {
+        await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayPull, args: ControlArgs(after: after, page: page)))
+    }
+
+    @Test func pushIsServedForAServedPage() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let page = UUID().uuidString
+        let token = try await servedPage(fixture, folder, presenter, page: page)
+
+        let pushed = await push(fixture, page.lowercased(), "answer")
+
+        var expected = ControlResult(pageID: page)
+        expected.seq = 1
+        #expect(pushed == ControlResponse(ok: true, result: expected))
+        #expect(presenter.forwards.count == 1)
+        #expect(fixture.headless.pages.pull(token: token, after: 0)?.messages == [ControlPageInboxMessage(seq: 1, value: "answer")])
+        #expect(await push(fixture, page, String(repeating: "x", count: PageInbox.valueBytes + 1))
+            == ControlResponse(ok: false, error: OverlayHtmlError.pushTooLarge))
+    }
+
+    @Test func pushForAPageNotServedHereIsNoSuchPage() async throws {
+        let fixture = try HeadlessActionFixture()
+        defer { fixture.cleanUp() }
+
+        #expect(await push(fixture, UUID().uuidString, "answer") == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
+        #expect(await push(fixture, "page-1", "answer") == ControlResponse(ok: false, error: OverlayHtmlError.invalidPageID))
+    }
+
+    @Test func cliPullByPageOnAHeadlessRowReadsTheServedInbox() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let page = UUID().uuidString
+        _ = try await servedPage(fixture, folder, presenter, page: page)
+        #expect(await push(fixture, page, "a").ok)
+        #expect(await push(fixture, page, "b").ok)
+
+        let pulled = await pull(fixture, page, after: "1")
+
+        #expect(pulled.ok)
+        #expect(pulled.result?.pageInbox == ControlPageInbox(messages: [ControlPageInboxMessage(seq: 2, value: "b")], last: 2, newest: 2))
+        #expect(await pull(fixture, page.lowercased()).result?.pageInbox?.messages.count == 2)
+        #expect(await pull(fixture, page, after: "-1") == ControlResponse(ok: false, error: OverlayHtmlError.pullAfter))
+        #expect(await pull(fixture, UUID().uuidString) == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
+        #expect(presenter.forwards.count == 1)
+    }
+
+    @Test func aSlotPullOnAHeadlessRowIsRefusedWithThePageForm() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id,
+                                                             kinds: ["forward"] + PresentationHub.forwardKinds.values.sorted())
+        let page = UUID().uuidString
+        _ = try await servedPage(fixture, folder, presenter, page: page)
+        #expect(await push(fixture, page, "hi").ok)
+
+        let pulled = await fixture.actions.respond(to: HeadlessRequests.request(.sessionOverlayPull,
+                                                                                target: fixture.session.id.uuidString))
+
+        #expect(pulled == ControlResponse(ok: false, error: OverlayHtmlError.headlessPullSlot))
+        #expect(pulled.error == "session.overlay.pull on a headless row reads a served page by id: pull --page <id>")
+        #expect(presenter.forwards.count == 1)
+    }
+
+    @Test func anEndedPageLosesItsInbox() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let page = UUID().uuidString
+        let token = try await servedPage(fixture, folder, presenter, page: page)
+        #expect(await push(fixture, page, "a").ok)
+
+        let outcome = await forwardedResult(fixture, presenter, answer: ControlHtmlPageOutcome(pageID: page, outcome: .dismissed), page: page)
+
+        #expect(outcome?.outcome == .dismissed)
+        #expect(fixture.headless.pages.pull(token: token, after: 0) == nil)
+        #expect(await push(fixture, page, "late") == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
+        #expect(await pull(fixture, page) == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
+    }
+
+    @Test func aPendingAnswerKeepsTheInbox() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let page = UUID().uuidString
+        _ = try await servedPage(fixture, folder, presenter, page: page)
+        #expect(await push(fixture, page, "a").ok)
+
+        _ = await forwardedResult(fixture, presenter, answer: ControlHtmlPageOutcome(pageID: page, outcome: .pending), page: page)
+
+        #expect(await push(fixture, page, "b").result?.seq == 2)
+    }
+
+    @Test func aSubmitAnsweredHereEndsTheInbox() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let page = UUID().uuidString
+        let token = try await servedPage(fixture, folder, presenter, page: page)
+        #expect(await push(fixture, page, "a").ok)
+        #expect(fixture.headless.pages.submit(token: token, value: "final") == .recorded)
+
+        let result = await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: page)))
+
+        #expect(result.result?.pageOutcome?.outcome == .submitted)
+        #expect(await push(fixture, page, "late") == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
+    }
+
+    @Test func forgettingASessionDropsItsInboxes() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let page = UUID().uuidString
+        let token = try await servedPage(fixture, folder, presenter, page: page)
+        #expect(await push(fixture, page, "a").ok)
+
+        fixture.headless.pages.forget(session: fixture.session.id)
+
+        #expect(fixture.headless.pages.pull(token: token, after: 0) == nil)
+        #expect(await push(fixture, page, "late") == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
     }
 }

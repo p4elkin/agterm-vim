@@ -1337,5 +1337,7 @@ extension RemotePresentationClientTests {
         let send = try #require(PresentationHub.forwardKinds[.sessionOverlaySend])
         #expect(forwarding.kinds.contains(send))
         #expect(!plain.kinds.contains(send))
+        // a pull is answered on the origin and never forwarded
+        #expect(PresentationHub.forwardKinds[.sessionOverlayPull] == nil)
     }
 }

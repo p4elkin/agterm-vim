@@ -173,7 +173,7 @@ struct HtmlBridgeTests {
 
     @Test func thePaneIsFilledOnlyForThePagesOwnOverlayCommands() throws {
         for cmd in ["session.overlay.close", "session.overlay.reload", "session.overlay.navigate", "session.overlay.submit",
-                    "session.overlay.draft", "session.overlay.send",
+                    "session.overlay.draft", "session.overlay.send", "session.overlay.pull",
                     "session.overlay.hide", "session.overlay.show", "session.overlay.toggle", "session.overlay.resize",
                     "session.overlay.follow", "session.overlay.search", "session.overlay.changes", "session.overlay.wrap",
                     "session.overlay.expand"] {
@@ -196,6 +196,21 @@ struct HtmlBridgeTests {
         #expect(built.target == session.uuidString)
         #expect(built.args?.pane == "right")
         #expect(built.args?.value == "{}")
+    }
+
+    @Test func pullFillsTheOwnPane() throws {
+        let built = try request(#"{"cmd":"session.overlay.pull","args":{"after":"3"}}"#)
+        #expect(built.cmd == .sessionOverlayPull)
+        #expect(built.target == session.uuidString)
+        #expect(built.args?.pane == "right")
+        #expect(built.args?.after == "3")
+    }
+
+    @Test func pushIsNotAnOwnOverlayCommand() throws {
+        let built = try request(#"{"cmd":"session.overlay.push","args":{"page":"P","value":"v"}}"#)
+        #expect(built.cmd == .sessionOverlayPush)
+        #expect(built.args?.pane == nil)
+        #expect(built.args?.page == "P")
     }
 
     @Test func reloadIsCurrentOnlyWhenCurrentWasOmitted() throws {

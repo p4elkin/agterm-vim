@@ -161,6 +161,18 @@ extension ServerActions {
         }
     }
 
+    public func pullSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, after: Int) -> ControlResponse {
+        withSession(target, window: window) { session in
+            switch store.pullHtmlOverlay(session.id, pane: pane, after: after) {
+            case .failure(let failure): return ControlResponse(ok: false, error: failure.message(for: .sessionOverlayPull))
+            case .success(let inbox):
+                var result = ControlResult(id: session.id.uuidString)
+                result.pageInbox = inbox
+                return ControlResponse(ok: true, result: result)
+            }
+        }
+    }
+
     /// setSessionOverlayFollow sets following on the log page the presenting Mac shows in the addressed slot.
     public func setSessionOverlayFollow(_ target: String?, window: String?, pane: OverlayPane?,
                                         mode: ControlToggleMode) async -> ControlResponse {

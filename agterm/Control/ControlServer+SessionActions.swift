@@ -169,6 +169,18 @@ extension ControlServer: ControlActions {
         }
     }
 
+    func pullSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, after: Int) -> ControlResponse {
+        resolver.resolveSession(target, window: window) { store, id in
+            switch store.pullHtmlOverlay(id, pane: pane, after: after) {
+            case .failure(let failure): return ControlResponse(ok: false, error: failure.message(for: .sessionOverlayPull))
+            case .success(let inbox):
+                var result = ControlResult(id: id.uuidString)
+                result.pageInbox = inbox
+                return ControlResponse(ok: true, result: result)
+            }
+        }
+    }
+
     func reloadSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, current: Bool) -> ControlResponse {
         resolver.resolveSession(target, window: window) { store, id in
             if let response = Self.remotePageResponse(store.reloadRemotePage(id, pane: pane, current: current), session: id) {

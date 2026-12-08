@@ -272,6 +272,12 @@ public protocol ControlActions {
     func sendSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse
     /// The selector outcome of page `pageID`, readable after the page and its session are gone.
     func htmlPageResult(_ pageID: UUID) -> ControlResponse
+    /// Queues `value` in the inbox of pending page `pageID` and answers its `seq`.
+    func pushHtmlPage(_ pageID: UUID, value: String) -> ControlResponse
+    /// The inbox of pending page `pageID` after `after`, which `session.overlay.pull --page` reads.
+    func pullHtmlPage(_ pageID: UUID, after: Int) -> ControlResponse
+    /// The inbox of the page in the addressed slot after `after`, the page's own bridge pull.
+    func pullSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, after: Int) -> ControlResponse
     /// The overlay's own current selection, the arm `session.copy` cannot reach: that one addresses the pane
     /// UNDER the overlay, and the selection the user made is on the surface covering it. `pane` nil reads
     /// the session-wide overlay.

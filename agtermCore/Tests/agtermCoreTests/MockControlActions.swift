@@ -148,6 +148,9 @@ class MockControlActionsBase {
         case overlayDraft(target: String?, window: String?, pane: OverlayPane?, value: String)
         case overlaySend(target: String?, window: String?, pane: OverlayPane?, value: String)
         case pageResult(UUID)
+        case pagePush(UUID, value: String)
+        case pagePull(UUID, after: Int)
+        case overlayPull(target: String?, window: String?, pane: OverlayPane?, after: Int)
         case overlayCopy(target: String?, window: String?, pane: OverlayPane?)
         case overlayText(target: String?, window: String?, ControlSessionOverlayTextOptions)
         case hudOpen(target: String?, window: String?, HudSpec, ControlHudPlacement)
@@ -998,6 +1001,21 @@ class MockControlActionsBase {
 
     func htmlPageResult(_ pageID: UUID) -> ControlResponse {
         calls.append(.pageResult(pageID))
+        return ControlResponse(ok: true)
+    }
+
+    func pushHtmlPage(_ pageID: UUID, value: String) -> ControlResponse {
+        calls.append(.pagePush(pageID, value: value))
+        return ControlResponse(ok: true)
+    }
+
+    func pullHtmlPage(_ pageID: UUID, after: Int) -> ControlResponse {
+        calls.append(.pagePull(pageID, after: after))
+        return ControlResponse(ok: true)
+    }
+
+    func pullSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, after: Int) -> ControlResponse {
+        calls.append(.overlayPull(target: target, window: window, pane: pane, after: after))
         return ControlResponse(ok: true)
     }
 

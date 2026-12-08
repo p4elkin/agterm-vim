@@ -245,7 +245,9 @@ struct SocketClient {
 
     /// Render a response as its human-readable summary (no trailing newline): an `error:` line, the tree
     /// listing, the selected text, the affected id (only when `echoID`, i.e. for the create commands), or
-    /// a bare `ok`. Never JSON: `--json` prints the server's own line through `printResponse`, and a
+    /// a bare `ok`. Never JSON, with one exception: `session overlay pull` prints its inbox as JSON
+    /// (`formatPageInbox`), which is that command's documented output, as `result --page` prints its outcome.
+    /// Otherwise `--json` prints the server's own line through `printResponse`, and a
     /// re-encoding here would drop every field this build does not model. Pure so it can be unit-tested
     /// directly; `printResponse` routes it to stdout/stderr.
     static func formatResponse(_ response: ControlResponse, echoID: Bool = false) -> String {
@@ -294,7 +296,7 @@ struct SocketClient {
         if let result = response.result, let app = result.app {
             return formatVersion(app, result: result)
         }
-        if let text = response.result?.text {
+        if let text = response.result?.text ?? formatPageInbox(response.result) {
             return text
         }
         if let exitCode = response.result?.exitCode {
@@ -335,6 +337,13 @@ struct SocketClient {
             return id
         }
         return "ok"
+    }
+
+    /// formatPageInbox prints `session overlay pull`'s inbox as its JSON and `push`'s receipt as `seq N`; nil for
+    /// any other result.
+    static func formatPageInbox(_ result: ControlResult?) -> String? {
+        if let inbox = result?.pageInbox { return String(decoding: (try? JSONEncoder().encode(inbox)) ?? Data(), as: UTF8.self) }
+        return result?.seq.map { "seq \($0)" }
     }
 
     /// Render the `session bookmark list` payload one row per line: the mark's needle, the session name (or

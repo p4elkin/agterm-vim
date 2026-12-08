@@ -78,6 +78,42 @@ extension Session.Overlay {
         }
     }
 
+    struct Push: RequestCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Queue a message for an open HTML page by its id; the page reads it with pull. Prints the message's seq.")
+        @Option(name: .long, help: "The page id `open --html` answered (result.pageID).") var page: String
+        @Option(name: .long, help: "The message, at most 64 KiB; empty is a real message.") var value: String
+        @OptionGroup var options: ClientOptions
+
+        func makeRequest() throws -> ControlRequest {
+            ControlRequest(cmd: .sessionOverlayPush, args: ControlArgs(value: value, page: page))
+        }
+    }
+
+    struct Pull: RequestCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Print an HTML page's inbox after a seq as JSON: the messages pushed to it, oldest first. Nothing is removed.")
+        @Option(name: .long, help: "Only the messages with a higher seq; 0 or omitted reads the kept history.") var after: Int?
+        @Option(name: .long, help: "Read the page with this id instead of the page in a slot.") var page: String?
+        @Option(name: .long, help: "Read that split pane's page (primary/left/top or split/right/bottom); omit for the session-wide overlay.")
+        var pane: String?
+        @OptionGroup var target: TargetOptions
+        @OptionGroup var options: ClientOptions
+
+        func validate() throws {
+            try Session.Overlay.validatePane(pane)
+            if page != nil, pane != nil { throw ValidationError("--page cannot be combined with --pane") }
+            if let after, after < 0 { throw ValidationError("--after must be 0 or more") }
+        }
+
+        func makeRequest() throws -> ControlRequest {
+            let cursor = after.map(String.init)
+            if let page { return ControlRequest(cmd: .sessionOverlayPull, args: ControlArgs(after: cursor, page: page)) }
+            return ControlRequest(cmd: .sessionOverlayPull, target: target.target,
+                                  args: options.withWindow(ControlArgs(pane: pane, after: cursor)))
+        }
+    }
+
     struct Navigate: RequestCommand {
         static let configuration = CommandConfiguration(
             abstract: "Step an HTML overlay's history, open it in the browser, or reveal its current file in Finder.")

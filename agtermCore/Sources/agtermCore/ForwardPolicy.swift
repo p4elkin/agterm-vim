@@ -23,7 +23,10 @@ public enum ForwardPolicy {
              .notify, .sessionStatus, .sessionContext, .sessionSeen, .sessionNew, .sessionMark,
              .sessionClose, .sessionRename, .zmxKill, .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionText, .sessionType,
              .sessionHudOpen, .sessionHudUpdate, .sessionHudClose, .askOpen, .askResult, .askCancel, .zmxNew,
-             .sessionOverlayJobRun, .sessionTerminate:
+             .sessionOverlayJobRun, .sessionTerminate,
+             // the origin keeps a served page's inbox: webrev on a headless row only pushes to a page it serves, and the
+             // Mac shows it as a --url page, which keeps no inbox
+             .sessionOverlayPush, .sessionOverlayPull:
             return .served
         case .sessionOverlayReload, .sessionOverlayNavigate, .sessionOverlaySubmit, .sessionOverlayDraft, .sessionOverlaySend,
              .sessionOverlayCopy, .sessionOverlayText,

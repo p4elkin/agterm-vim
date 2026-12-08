@@ -273,13 +273,15 @@ renumbering. Do not reintroduce a count anywhere.
 - `session.overlay.draft` (fork only, see `HtmlPageOutcomes` below and [[headless-origin]]'s `--html` pages), with
   the fork-only `session.overlay.open --respawn` ([[headless-origin]], Program overlays)
 - `session.overlay.send` (fork only, see `HtmlPageOutcomes` below and [[headless-origin]]'s `--html` pages)
+- `session.overlay.push`, `session.overlay.pull` (fork only, the page inbox: see `HtmlPageOutcomes` below and
+  [[headless-origin]]'s `--html` pages)
 
 `session.pairing`, `overlay-redirect.toggle`, `session.mark` and the `session.bookmark` family exist
 only on this fork and are listed here alone — see "Left out on purpose" in [[overlay-redirect]] for why
 the bundled skill, `site/commands.html` and `README.md` leave them out.
-The `rebased.mirror` family, `session.sleep` / `.wake`, `session.overlay.draft`, `session.overlay.send` and `--respawn`
-are the exception: they are in the bundled skill, as `--rebased` already is, and stay out of `site/commands.html` and
-`README.md`.
+The `rebased.mirror` family, `session.sleep` / `.wake`, `session.overlay.draft`, `session.overlay.send`,
+`session.overlay.push`, `session.overlay.pull` and `--respawn` are the exception: they are in the bundled skill, as
+`--rebased` already is, and stay out of `site/commands.html` and `README.md`.
 The synchronization contract below applies to upstream commands.
 
 `terminfo install` is a CLI-only command with no protocol counterpart, one of the local-only exemptions from the
@@ -1271,6 +1273,27 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `result --page` is its only read-back, the same exemption: nothing on `ControlSessionNode` changes.
   They show on the page id of the Mac or origin that opened the page. A viewer Mac's local id for an attached page
   stays a bare `pending`: the page's bridge send goes to the origin, and the viewer copies only the final outcome.
+  `session.overlay.push --page` (fork only) queues a message for a pending page in its `PageInbox` and answers
+  `pageID` and the message's `seq`, counting from 1. `session.overlay.pull` reads the inbox after `after` (a decimal
+  string, as `events.read` carries its cursor; the page sends `"after":"4"`, not a number) as `pageInbox`
+  `{messages: [{seq, value}], last, newest}`: by the slot address from the page's own bridge, or by `--page`.
+  Every size is `PageInbox.measure`d, the value's length once JSON-escaped (`"`, `\` and `/` 2 bytes, a control
+  character 6, anything else its UTF-8 bytes), because a pull to a page shown on another Mac is JSON-encoded twice
+  into a page channel frame of under 256 KiB; `PageInbox` carries the arithmetic. A value is at most 64 KiB
+  (`session.overlay.push value is over 64 KiB once JSON-escaped`), the inbox keeps the newest 200 messages and 2 MiB,
+  and one answer carries at most 120 KiB, 32 bytes per message included, so a `last` below `newest` asks for another
+  pull at once. A pull removes nothing, so a page that reloads asks with `after` 0 and gets the kept history back.
+  An unknown or ended page answers `no such page`; the page's end drops the inbox.
+  `pull` is the inbox's only read-back, the same exemption. A page this origin shows on another Mac reads it under its
+  own page id, the one a push names. A viewer's id for such a page in a page or catalog row
+  (`HtmlPageOutcomes.register(_:replica:)`) names no inbox: push and pull by it, and the slot-addressed CLI pull of any
+  replica, are refused as `push on the Mac that opened the page` and `pull on the Mac that opened the page`. A replica
+  in a session's slot is never registered, so its id answers `no such page`.
+  Only a page with the `agterm` bridge (`HtmlSource.bridged(linked:)`, a `.file` page) keeps an inbox: push and pull
+  by the id of any other page, a `--url` page included, and the slot pull of one, are refused as
+  `session.overlay.push: this page has no bridge to read it` and the `pull` form. A page a headless origin serves is
+  such a `--url` page on the Mac, so the Mac refuses its id while the origin's `push --page` fills `HeadlessPages`.
+  A Mac gets no route to a server window's page: webrev on agterm-server pushes to the server's own socket.
   A soft close stays pending through the grace period. The open reply carries `pageID` and tree
   `htmlOverlays` nodes carry `id`; `session.overlay.result --page` reads the outcome, and the CLI's
   `--html --block` polls it with pick's exit codes.
@@ -2950,7 +2973,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
 - A headless origin forwards what needs a window to the presenter: `control.forward {id, request}`, answered by
   `control.forwarded {id, response}`. A viewer lists `forward` in its hello `kinds` only when it has the effect,
   and with it each kind of `PresentationHub.forwardKinds`, which starts with `session.overlay.send`
-  (`session.overlay.draft` predates it and needs `forward` alone);
+  (`session.overlay.draft` predates it and needs `forward` alone; `push` and `pull` are served on the origin);
   `control.forwarded` from a mirror is dropped. `ControlServer+Forward.swift` re-checks `ForwardPolicy`, refuses
   a request carrying `command`, and requires the target to be the row's `remoteSession`. It runs the request on
   that row and its window and maps the row id in the reply back to the origin's. Pick and page polls keep their

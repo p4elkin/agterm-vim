@@ -54,6 +54,18 @@ public enum HtmlSource: Equatable, Sendable {
         }
     }
 
+    /// bridged is whether a page of this source gets the `agterm` control bridge, `linked` when it is shown here for
+    /// another Mac through a page channel. Only a page its author wrote drives the control API; a markdown, text or
+    /// clicked HTML file comes from untrusted output.
+    public func bridged(linked: Bool) -> Bool {
+        switch self {
+        case .file: return true
+        case .replica(_, .html): return linked
+        case .replica: return false
+        case .url, .image, .markdown, .text, .document, .pdf, .unreadable: return false
+        }
+    }
+
     /// imagePath is the picture an `.image` page shows, nil for every other source.
     public var imagePath: String? {
         if case .image(let path) = self { return path }

@@ -310,6 +310,57 @@ struct ControlDispatcherOverlayTests {
         #expect(actions.calls == [.overlaySend(target: "session", window: "win", pane: .right, value: "")])
     }
 
+    @Test func pushNeedsAValidPageAndAValue() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+        let page = UUID()
+
+        let noPage = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPush, args: ControlArgs(value: "x")))
+        let badPage = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPush, args: ControlArgs(value: "x", page: "not-a-uuid")))
+        let noValue = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPush, args: ControlArgs(page: page.uuidString)))
+
+        #expect(noPage == ControlResponse(ok: false, error: OverlayHtmlError.pushPage))
+        #expect(badPage == ControlResponse(ok: false, error: OverlayHtmlError.invalidPageID))
+        #expect(noValue == ControlResponse(ok: false, error: OverlayHtmlError.pushValue))
+        #expect(actions.calls.isEmpty)
+
+        let pushed = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPush, target: "ignored",
+                                                              args: ControlArgs(value: "", page: page.uuidString.lowercased())))
+        #expect(pushed == ControlResponse(ok: true))
+        #expect(actions.calls == [.pagePush(page, value: "")])
+    }
+
+    @Test func pullRejectsANegativeAfter() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+
+        for after in ["-1", "x", "1.5", ""] {
+            let refused = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPull, target: "session", args: ControlArgs(after: after)))
+            #expect(refused == ControlResponse(ok: false, error: OverlayHtmlError.pullAfter))
+        }
+        #expect(actions.calls.isEmpty)
+    }
+
+    @Test func pullReadsTheSlotOrThePage() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+        let page = UUID()
+
+        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPull, target: "session", args: ControlArgs(window: "win", pane: "right")))
+        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPull, target: "session", args: ControlArgs(after: "4")))
+        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPull, args: ControlArgs(after: "2", page: page.uuidString)))
+        let badPage = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPull, args: ControlArgs(page: "nope")))
+        let badPane = await dispatcher.dispatch(ControlRequest(cmd: .sessionOverlayPull, target: "session", args: ControlArgs(pane: "middle")))
+
+        #expect(actions.calls == [
+            .overlayPull(target: "session", window: "win", pane: .right, after: 0),
+            .overlayPull(target: "session", window: nil, pane: nil, after: 4),
+            .pagePull(page, after: 2),
+        ])
+        #expect(badPage == ControlResponse(ok: false, error: OverlayHtmlError.invalidPageID))
+        #expect(badPane?.ok == false)
+    }
+
     @Test func sessionOverlaySubmitRefusesAMissingValueOrABadPane() async {
         let actions = MockControlActions()
         let dispatcher = ControlDispatcher(actions: actions)

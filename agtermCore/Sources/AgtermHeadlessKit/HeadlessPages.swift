@@ -36,6 +36,13 @@ public final class HeadlessPages: @unchecked Sendable {
         var submitted = false
         /// How often the page sent and its last snapshot, kept with the entry so the page's own end drops it.
         var sent: (count: Int, last: String)?
+        /// What the host pushed to the page, kept with the entry for the same reason.
+        var inbox = PageInbox()
+        /// A result answer that is not `pending` ended the page: it takes no push and has no inbox.
+        var ended = false
+
+        /// Whether the page still takes pushes and answers pulls.
+        var open: Bool { page != nil && !submitted && !ended }
     }
 
     private let lock = NSLock()
@@ -64,9 +71,9 @@ public final class HeadlessPages: @unchecked Sendable {
         let token = UUID().uuidString.lowercased()
         lock.lock()
         defer { lock.unlock() }
-        // a submitted page has closed itself or is closing, so it goes before one still waiting for its answer
+        // a submitted or ended page has closed itself or is closing, so it goes before one still waiting for its answer
         if entries.count >= Self.limit,
-           let oldest = entries.filter(\.value.submitted).min(by: { $0.value.order < $1.value.order })
+           let oldest = entries.filter({ $0.value.submitted || $0.value.ended }).min(by: { $0.value.order < $1.value.order })
             ?? entries.min(by: { $0.value.order < $1.value.order }) {
             entries[oldest.key] = nil
         }
@@ -109,6 +116,7 @@ public final class HeadlessPages: @unchecked Sendable {
         drafts[page] = nil
         draftOrder.removeAll { $0 == page }
         entries[token]?.sent = nil
+        entries[token]?.inbox = PageInbox()
         submissionOrder.append(page)
         if submissionOrder.count > Self.limit { submissions[submissionOrder.removeFirst()] = nil }
         return .recorded
@@ -150,11 +158,45 @@ public final class HeadlessPages: @unchecked Sendable {
         return entries.values.first { $0.page == page }?.sent
     }
 
-    /// Drops a page's sends once its result is no longer pending.
-    public func dropSent(page: String) {
+    /// Ends a page once its result is no longer pending: drops its sends and its inbox, and a later push or pull
+    /// answers no such page.
+    public func markEnded(page: String) {
         lock.lock()
         defer { lock.unlock() }
-        for (token, entry) in entries where entry.page == page { entries[token]?.sent = nil }
+        for (token, entry) in entries where entry.page == page {
+            entries[token]?.sent = nil
+            entries[token]?.inbox = PageInbox()
+            entries[token]?.ended = true
+        }
+    }
+
+    /// Queues `value` in the inbox of the open page the Mac named `page`, and answers its seq.
+    public func push(page: String, value: String) -> Result<Int, PageInboxFailure> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let (token, found) = entries.first(where: { $0.value.page == page && $0.value.open }) else {
+            return .failure(.unknownPage)
+        }
+        var entry = found
+        let pushed = entry.inbox.push(value)
+        entries[token] = entry
+        return pushed
+    }
+
+    /// The inbox after `after` of the open page published under `token`, the page's own `GET .agterm/pull`; nil for an
+    /// unknown, unbound or ended page.
+    public func pull(token: String, after: Int) -> ControlPageInbox? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[token], entry.open else { return nil }
+        return entry.inbox.pull(after: after)
+    }
+
+    /// The inbox after `after` of the open page the Mac named `page`, the CLI's `pull --page`; nil when there is none.
+    public func pull(page: String, after: Int) -> ControlPageInbox? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.values.first { $0.page == page && $0.open }?.inbox.pull(after: after)
     }
 
     /// The draft a page kept here, nil when it kept none or submitted.

@@ -51,8 +51,9 @@ for `control.forwarded`; the frames are in [[control-api]]'s Remote sessions.
   full id (`active` or a prefix does not count), with no presenter, with a presenter whose hello lacked `forward`, or
   over the frame limit. A command in `PresentationHub.forwardKinds` also needs its kind in the hello: an older Mac's
   closed `Command` cannot decode it and would drop the whole link, so it is refused as
-  `the presenting Mac is too old for it`. The map starts with `session.overlay.send`; `session.overlay.draft` predates
-  it and is forwarded on `forward` alone. The presenter leaving answers `the presenting Mac left`.
+  `the presenting Mac is too old for it`. The map starts with `session.overlay.send`;
+  `session.overlay.draft` predates it and is forwarded on `forward` alone.
+  The presenter leaving answers `the presenting Mac left`.
 - A presenter silent past the deadline is dropped as stale (`PresentationHub.dropPresenter`), so the role passes to
   the next presenter-mode viewer, and a new request is sent once more to it. A pick or page poll is not resent: its
   Mac is gone. Without this a laptop that took the role in a dark wake held it until the 30-second stale timeout.
@@ -106,6 +107,25 @@ publishes the file's folder (or `--cwd`) in `HeadlessPages` under a random token
   the forward answers for that page gains `sent` and `sends` here (`withPageValues`), unless the Mac's answer already
   carries sends; a submit that lands while that poll is forwarded answers `submitted`. On a Mac row it is
   `session.overlay.send` (`HtmlPageOutcomes.send`).
+- `session.overlay.push --page` is served here (`ForwardPolicy` `.served`): it queues the message in the `PageInbox` on
+  the page's `HeadlessPages` entry, with `HtmlPageOutcomes`' caps, and answers `pageID` and `seq`. A page this origin
+  does not serve answers `no such page`; nothing is forwarded, since webrev on a headless row only pushes to a page
+  it serves. The inbox goes with the entry on `forget(token:)`, `forget(session:)` and eviction, and with the submit.
+  `HeadlessActions.respond` ends the page (`HeadlessPages.markEnded`) whenever a `result --page` answer is not
+  `pending`, the one it answers from `submittedValue` and a forwarded one alike, which drops its sends and its inbox;
+  a later push or pull answers `no such page`. `HeadlessForwarder` is not the place: its own `ended` flag never
+  reaches the page table. The token limit drops submitted and ended pages before open ones.
+- Gap: nothing else tells the origin that the Mac closed a served page. The Mac shows it as a local `--url` page:
+  `overlayClosed` reports program overlay jobs only, and `pageClosed` (`replicaPageReleased`) only pages offered by
+  `pageRequest`, which a headless origin never sends. So a page closed on the Mac takes pushes and answers its pull
+  route until a `result --page` poll sees it end, its session closes, or eviction drops it.
+- `GET /<token>/.agterm/pull?after=N` answers the page's inbox after N (0 when absent) with 200 and the
+  `session.overlay.pull` JSON, `{"pageInbox": {...}}`; 400 for a bad `after`, 404 for an unknown, unbound or ended
+  token. It is matched before `HeadlessPages.file(forPath:)`, so a file at `.agterm/pull` in the served folder is
+  never served. `agtermctl session overlay pull --page <id>` is the read-back for a push on a headless row: `pull` is
+  `.served`, and `HeadlessActions.pullHtmlPage` reads `HeadlessPages`. The origin records no pane for a served page,
+  and the Mac shows it as a `--url` page, which has no bridge and so no inbox there, so a slot-addressed pull is
+  neither forwarded nor guessed: it is refused as `session.overlay.pull on a headless row reads a served page by id: pull --page <id>`.
 - The page is plain http, which ATS blocks for a Tailscale name or a `100.x` address: `NSAllowsLocalNetworking`
   covers only unqualified names, `.local` and private IP literals. `agterm/Info.plist` therefore exempts `ts.net`
   and its subdomains (`NSExceptionAllowsInsecureHTTPLoads`); a page host outside `ts.net` fails to load.

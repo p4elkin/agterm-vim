@@ -34,6 +34,10 @@ struct HeadlessCoverageTests {
 
         switch HeadlessCatalog.support(for: request.cmd) {
         case .served where request.cmd == .sessionOverlayJobRun: #expect(response.error == "job not claimable")
+        // the sample names a page this origin does not serve
+        case .served where request.cmd == .sessionOverlayPush: #expect(response.error == OverlayHtmlError.unknownPage)
+        // the sample pulls by the slot, which a headless origin cannot map to a served page
+        case .served where request.cmd == .sessionOverlayPull: #expect(response.error == OverlayHtmlError.headlessPullSlot)
         case .served: #expect(response.ok)
         case .forwarded where request.cmd == .pickResult || request.cmd == .pickCancel:
             #expect(response.error == "unknown pick: \(prepared.target ?? "")")
