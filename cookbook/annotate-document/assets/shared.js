@@ -7,7 +7,8 @@
 //   cardClicked(n)       a click anywhere in a card, before it opens the reply
 //   cardTargetShown(n)   the inbox is about to show a card
 //   fitArea(ta), noteKeys(), openToc(), openNotes()
-// call these from inside functions only: none is initialized while this code's top level runs
+// call these from inside functions only: none is initialized while this code's top level runs.
+// noteRules (notes.js, inlined just above) holds the decisions about notes and Send.
 const data = JSON.parse(document.getElementById('doc-data').textContent);
 // match agterm's sidebar with an opaque page surface; the terminal look keeps the terminal's own background
 (() => {
@@ -30,8 +31,13 @@ const data = JSON.parse(document.getElementById('doc-data').textContent);
   document.documentElement.style.setProperty('--bar', hex(mix(page, fg, 0.06)));
 })();
 
+// key -> {text, kind, id}: kind is comment or ask, id is N1, N2, ...; both reach the records only with --note-kinds
 const notes = new Map();
 const storeKey = 'webrev:' + data.nonce;
+// the next note number, kept beside the notes so a reload never hands out a deleted note's number again
+const idKey = storeKey + ':next';
+const idStore = {next: 1};
+const noteText = (k) => (notes.has(k) ? notes.get(k).text : '');
 let editing = null;
 let cur = null;
 const label = (ls, le) => (ls === le ? String(ls) : ls + '-' + le);
@@ -44,8 +50,38 @@ const showError = (e) => { document.getElementById('error').textContent = String
 const keyLines = (k) => label(...k.split('-').map(Number));
 
 const save = () => {
-  try { localStorage.setItem(storeKey, JSON.stringify(Array.from(notes.entries()))); } catch (e) { /* storage is optional */ }
+  try {
+    localStorage.setItem(storeKey, JSON.stringify(Array.from(notes.entries())));
+    localStorage.setItem(idKey, String(idStore.next));
+  } catch (e) { /* storage is optional */ }
   scheduleDraft();
+};
+// a saved edit keeps the note's id; kind is the editor's choice, undefined without --note-kinds
+const storeNote = (key, text, kind) => {
+  if (text.trim()) notes.set(key, noteRules.editNote(notes.get(key), text, kind, idStore)); else notes.delete(key);
+  save();
+  updateCount();
+};
+// restores the saved notes that keep(key) accepts; a plain string from an older page becomes a comment
+const restoreNotes = (keep) => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storeKey) || '[]');
+    const restored = noteRules.restoreNotes(saved, {next: localStorage.getItem(idKey)});
+    for (const [k, v] of restored.notes) if (keep(k)) notes.set(k, v);
+    idStore.next = restored.store.next;
+  } catch (e) { /* storage is optional */ }
+};
+// a note's text, and an "Ask" tag with --note-kinds
+const fillNote = (el, key) => {
+  const note = notes.get(key);
+  el.innerHTML = '<span class="text"></span>';
+  el.querySelector('.text').textContent = note.text;
+  if (!data.note_kinds || note.kind !== 'ask') return;
+  const tag = document.createElement('span');
+  tag.className = 'ask-tag';
+  tag.textContent = 'Ask';
+  // inside the text, so a box that shows one line per note keeps the tag on that line
+  el.querySelector('.text').prepend(tag);
 };
 // The app keeps what was typed so far as the page's draft, so a close without Submit still hands it back. Declared
 // as functions: a save can run before the script reaches the result builders, which are read only when the timer fires.
@@ -83,10 +119,16 @@ function scheduleDraft() {
 // chain, tells Cancel whether this agterm keeps a draft
 function resendDraft() {
   clearTimeout(draftTimer);
+  draftTimer = null;
   sendDraft(draftValue()).catch(() => {});
 }
 const clearSaved = () => {
-  try { localStorage.removeItem(storeKey); localStorage.removeItem(storeKey + ':answers'); } catch (e) { /* storage is optional */ }
+  try {
+    localStorage.removeItem(storeKey);
+    localStorage.removeItem(storeKey + ':answers');
+    localStorage.removeItem(idKey);
+    localStorage.removeItem(storeKey + ':sent');
+  } catch (e) { /* storage is optional */ }
 };
 
 const agentNotes = data.agent_notes || [];
@@ -129,7 +171,8 @@ const closeEditor = () => {
   done();
 };
 
-// an open editor keeps the keyboard until saved or cancelled; opening another would drop its unsaved text
+// an open editor keeps the keyboard until saved or cancelled; opening another would drop its unsaved text.
+// A target with kind() is the user's own note on a --note-kinds page: the editor offers Comment or Ask
 const openTarget = (target) => {
   if (editing) { editing.ta.focus(); return; }
   disarmSubmit();
@@ -140,13 +183,19 @@ const openTarget = (target) => {
     '<button type="button" class="primary" data-act="save">Save</button>' +
     '<button type="button" data-act="cancel">Cancel</button>' +
     '<button type="button" class="danger" data-act="delete">Delete</button>' +
-    '<span class="hint">⌘↵ save · esc cancel</span></div>';
+    (target.kind ? '<span class="kinds"><label><input type="radio" name="webrev-kind" value="comment">Comment</label>' +
+      '<label><input type="radio" name="webrev-kind" value="ask">Ask</label></span>' : '') +
+    '<span class="hint"></span></div>';
+  // from Send's live state: a refusal hides it, and ⇧⌘↵ then only saves
+  ed.querySelector('.hint').textContent = noteRules.editorHint(sendAvailable());
   const ta = ed.querySelector('textarea');
   ta.placeholder = target.placeholder || NOTE_PLACEHOLDER;
   ta.value = target.value();
   if (!target.saved()) ed.querySelector('[data-act="delete"]').remove();
+  if (target.kind) ed.querySelector('input[value="' + target.kind() + '"]').checked = true;
   const host = target.place(ed);
-  const commit = () => { target.store(ta.value.replace(/\s+$/, '')); closeEditor(); };
+  const kind = () => { const k = ed.querySelector('input[name="webrev-kind"]:checked'); return k ? k.value : undefined; };
+  const commit = () => { target.store(ta.value.replace(/\s+$/, ''), kind()); closeEditor(); };
   editing = {agent: target.agent, host, ta, commit, counted: target.counted, done: target.done};
   relayout();
   ed.addEventListener('click', (ev) => {
@@ -156,9 +205,15 @@ const openTarget = (target) => {
     if (act === 'cancel') closeEditor();
     if (act === 'delete') { target.store(''); closeEditor(); }
   });
-  // stopPropagation keeps the page-level ⌘↵ from submitting the review right after this save closes the editor
-  ta.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); ev.stopPropagation(); commit(); }
+  // stopPropagation keeps the page-level ⌘↵ from submitting the review right after this save closes the editor;
+  // the editor listens, not the textarea, so a focused Comment or Ask choice saves and cancels the same way
+  ed.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      commit();
+      if (sendKey(ev) && !ev.repeat) sendNotes();
+    }
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeEditor(); }
   });
   const fit = () => { fitArea(ta); if (target.draft) target.draft(ta.value); relayout(); };
@@ -320,24 +375,20 @@ const buildCard = (n) => {
   return card;
 };
 
+const ownNotes = () => noteKeys().map((k) => ({lines: k === 'file' ? null : keyLines(k), note: notes.get(k)}));
+const snapshotDoc = () => ({path: data.path, kinds: !!data.note_kinds});
 // with agent notes the result is json, so a reply can never be read as one of the user's notes
 const result = () => {
-  const own = noteKeys().map((k) => ({lines: k === 'file' ? null : keyLines(k), text: notes.get(k)}));
   const replies = agentNotes.filter(hasAnswer).map((n) => {
     const a = answers.get(n.id);
     return {id: n.id, lines: spanText(n), picks: a.picks, text: a.text.replace(/\s+$/, ''), ...(a.none && {none: true})};
   });
-  return JSON.stringify({path: data.path, notes: own, replies});
+  return noteRules.snapshot(snapshotDoc(), ownNotes(), replies);
 };
 
-// revdiff output format: "## path:line ( )" for context lines, "## path (file-level)" for file notes
-const output = () => {
-  const body = (t) => t.split('\n').map((l) => (l.trimStart().startsWith('## ') ? ' ' + l : l)).join('\n');
-  return noteKeys().map((k) => {
-    const head = k === 'file' ? '## ' + data.path + ' (file-level)' : '## ' + data.path + ':' + keyLines(k) + ' ( )';
-    return head + '\n' + body(notes.get(k)) + '\n';
-  }).join('\n');
-};
+// revdiff output format: "## path:line ( )" for context lines, "## path (file-level)" for file notes; with
+// --note-kinds each record's first body line is its marker, "<!-- webrev N3 ask -->"
+const output = () => noteRules.snapshot(snapshotDoc(), ownNotes(), null);
 
 const submitBtn = document.getElementById('submit-btn');
 const submitLabel = submitBtn.innerHTML;
@@ -378,8 +429,8 @@ const submit = () => {
   if (submitBtn.disabled) return;
   if (editing) editing.commit();
   const open = unanswered();
-  if (open.length) { refuseSubmit(open); return; }
-  const value = agentNotes.length ? result() : output();
+  if (noteRules.submitBlocked(open.length)) { refuseSubmit(open); return; }
+  const value = submitValue();
   clearTimeout(draftTimer);
   endPage('submit', value).then(clearSaved).then(() => closeUnbridged('Submitted.')).catch(showError);
 };
@@ -426,6 +477,89 @@ const cancel = () => {
   // a cancel discards: the kept draft goes first, or the close would hand it back; the page stays open while it cannot
   sendDraft('').catch((e) => { if (draftKept || !keepsNoDraft(e)) throw e; }).then(clearSaved)
     .then(() => endPage('close')).then(() => closeUnbridged('Cancelled.')).catch(showError);
+};
+
+// what Submit sends: with agent notes the JSON object, even when it holds nothing
+const submitValue = () => (agentNotes.length ? result() : output());
+
+// Send (--on-send) hands agterm the notes so far, what Submit would send, and the page stays open; webrev pipes each
+// send to its command. It needs no answered cards. The draft and the saved notes stay, so a later close still hands
+// back everything
+const sendBtn = document.getElementById('send-btn');
+const sendLabel = sendBtn.innerHTML;
+sendBtn.hidden = !data.send;
+// noteRules.sendPress and sendSettled keep it; read first at the first Send, when the result builders exist
+let sendState = null;
+let sendShown = null;
+let sendFailed = false;
+const sendAvailable = () => !!data.send && !sendBtn.hidden;
+// the last snapshot that went, kept beside the notes; a page that never sent starts from the empty one
+const sentKey = storeKey + ':sent';
+const loadSent = () => {
+  try {
+    const kept = localStorage.getItem(sentKey);
+    if (kept !== null) return kept;
+  } catch (e) { /* storage is optional */ }
+  return noteRules.snapshot(snapshotDoc(), [], agentNotes.length ? [] : null);
+};
+const keepSent = (value) => {
+  try { localStorage.setItem(sentKey, value); } catch (e) { /* storage is optional */ }
+};
+// ⇧⌘↵ is Send's chord on a page that has Send, and stays its own after a refusal hid the button
+const sendKey = (ev) => ev.shiftKey && !!data.send;
+function postSend(value) {
+  const why = (e) => String(e && e.message ? e.message : e);
+  if (bridged()) {
+    return agterm.request('session.overlay.send', {args: {value}}).then(() => ({ok: true}), (e) => ({bridge: true, error: why(e)}));
+  }
+  return fetch('/' + location.pathname.split('/')[1] + '/.agterm/send', {method: 'POST', body: value})
+    .then((res) => (res.ok ? {ok: true} : {status: res.status}), (e) => ({error: why(e)}));
+}
+const flashSend = (text) => {
+  clearTimeout(sendShown);
+  sendBtn.textContent = text;
+  sendShown = setTimeout(() => { sendBtn.innerHTML = sendLabel; }, 3000);
+};
+// the rendered page disables Send with Submit until its saved notes and cards are in
+const sendNotes = () => {
+  if (!sendAvailable() || sendBtn.disabled) return;
+  if (editing) editing.commit();
+  disarmSubmit();
+  disarmCancel();
+  // a close right after Send hands back the draft, which must already hold what was just saved
+  if (draftTimer !== null) resendDraft();
+  // what went before a reload counts, so an unchanged snapshot stays nothing new after a theme change
+  if (!sendState) sendState = {lastSent: loadSent(), inFlight: null, again: false};
+  const pressed = noteRules.sendPress(sendState, submitValue());
+  sendState = pressed.state;
+  if (pressed.act === 'nothing new') flashSend('Nothing new');
+  if (pressed.act === 'post') postSnapshot(sendState.inFlight);
+};
+// one snapshot on its way; a press made meanwhile sends the latest after it, and only the latest says Sent
+const postSnapshot = (value) => {
+  clearTimeout(sendShown);
+  sendBtn.textContent = 'Sending…';
+  const attempt = (tries) => postSend(value).then((reply) => {
+    const step = noteRules.afterSendReply(reply, tries);
+    if (step.action === 'retry') { setTimeout(() => attempt(tries + 1), step.delay); return; }
+    const settled = noteRules.sendSettled(sendState, step, submitValue());
+    sendState = settled.state;
+    if (step.action === 'sent') keepSent(sendState.lastSent);
+    if (step.action === 'sent' && sendFailed) { showError(''); sendFailed = false; }
+    if (settled.act === 'post') { postSnapshot(sendState.inFlight); return; }
+    if (settled.act === 'sent') { flashSend('Sent'); return; }
+    sendBtn.innerHTML = sendLabel;
+    if (settled.act === 'quiet') return;
+    if (settled.act === 'refused') {
+      sendBtn.hidden = true;
+      // an editor already open stops offering it; its ⇧⌘↵ now only saves
+      const hint = editing && editing.host.querySelector('.hint');
+      if (hint) hint.textContent = noteRules.editorHint(false);
+    }
+    sendFailed = settled.act === 'failed';
+    showError(step.message);
+  });
+  attempt(0);
 };
 
 // one popup serves the heading list, the note list and the inbox; a source supplies {label, text, level, go} items,
@@ -572,7 +706,8 @@ const noteKeyDown = (ev) => {
     if (ev.key === 'Escape') { ev.preventDefault(); if (own) closeEditor(); else ev.target.blur(); return true; }
     if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
       ev.preventDefault();
-      if (own) editing.commit(); else if (!ev.repeat) keySubmit();
+      if (own) editing.commit();
+      if (!ev.repeat && sendKey(ev)) sendNotes(); else if (!own && !ev.repeat) keySubmit();
       return true;
     }
     if (!['Meta', 'Control', 'Shift', 'Alt'].includes(ev.key)) { disarmSubmit(); disarmCancel(); }
@@ -581,12 +716,21 @@ const noteKeyDown = (ev) => {
   // selecting page text takes focus from an open note; keys go back to it, but copy stays with the selection
   if (editing && !editing.host.contains(document.activeElement)) {
     if (ev.key === 'Escape') { ev.preventDefault(); closeEditor(); return true; }
-    if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); editing.commit(); return true; }
+    if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      editing.commit();
+      if (sendKey(ev) && !ev.repeat) sendNotes();
+      return true;
+    }
     const chord = ev.metaKey || ev.ctrlKey;
     if (!['Meta', 'Control', 'Shift', 'Alt'].includes(ev.key) && (!chord || ev.key === 'v')) editing.ta.focus();
   }
-  // a held chord auto-repeats, which would arm and confirm in one press
-  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && !editing) { ev.preventDefault(); if (!ev.repeat) keySubmit(); return true; }
+  // a held chord auto-repeats, which would arm and confirm in one press; with Shift it is Send's chord
+  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && !editing) {
+    ev.preventDefault();
+    if (!ev.repeat) { if (sendKey(ev)) sendNotes(); else keySubmit(); }
+    return true;
+  }
   if (!['Meta', 'Control', 'Shift', 'Alt'].includes(ev.key)) disarmSubmit();
   if (!['Meta', 'Control', 'Shift', 'Alt', 'Escape', 'Q'].includes(ev.key)) disarmCancel();
   return false;

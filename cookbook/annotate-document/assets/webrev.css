@@ -167,6 +167,10 @@ tr.slot > td { border: 0 !important; padding: 0 !important; }
 .an-all { justify-self: start; margin-top: 2px; padding: 0; border: 0; background: none; color: var(--link); font-size: 12px; cursor: pointer; }
 .an-all:hover { background: none; text-decoration: underline; }
 .an-rec { color: var(--muted); font-size: 11px; margin-left: 6px; padding: 0 4px; border: 1px solid; border-radius: 3px; }
+/* --note-kinds: a saved Ask note's tag, and the editor's Comment or Ask choice */
+.ask-tag { color: var(--accent); font-size: 11px; margin-right: 6px; padding: 0 4px; border: 1px solid; border-radius: 3px; }
+.editor .row .kinds { display: inline-flex; gap: 10px; margin-left: 8px; color: var(--muted); font-size: 13px; }
+.editor .row .kinds label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
 .toc-item.k-question, .toc-item.k-remark, .toc-item.k-change { border-left: 3px solid var(--kind); border-radius: 3px; margin: 2px 8px; padding-left: 8px; }
 .toc-item.k-question, .g.k-question { --kind: var(--bad); }
 .toc-item.k-remark, .g.k-remark { --kind: var(--link); }
@@ -225,6 +229,7 @@ tr.slot > td { border: 0 !important; padding: 0 !important; }
 /* a narrow header needs the room for Submit, and the s key still works */
 @media (max-width: 860px) { header:has(#inbox-btn:not([hidden])) :is(#notes-btn, #float-btn) { display: none; } }
 @media (max-width: 710px) { :is(#notes-btn, #float-btn) { display: none; } }
+@media (max-width: 860px) { header:has(#send-btn:not([hidden])) :is(#notes-btn, #float-btn) { display: none; } }
 @media (max-width: 740px) {
   [data-style="terminal"] header:has(#inbox-btn:not([hidden])) .key { display: none; }
   [data-style="terminal"] header:has(#inbox-btn:not([hidden])) button { padding: 0 0.75ch; }
@@ -264,6 +269,7 @@ tr.slot > td { border: 0 !important; padding: 0 !important; }
 [data-style="terminal"] .agent-note:hover { background: color-mix(in srgb, var(--kind) 8%, transparent); }
 [data-style="terminal"] .agent-note.k-question { font-size: 14px; }
 [data-style="terminal"] .an-at, [data-style="terminal"] .an-desc, [data-style="terminal"] .an-rec, [data-style="terminal"] .an-all { font-size: inherit; }
+[data-style="terminal"] .ask-tag, [data-style="terminal"] .editor .row .kinds { font-size: inherit; }
 [data-style="terminal"] .editor { padding: 0; overflow: hidden; background: var(--page); border-radius: 10px !important; }
 [data-style="terminal"] .editor textarea { min-height: 5.28em; padding: 0.66em 1ch; background: transparent; border: 0; }
 [data-style="terminal"] .editor .row { margin: 0; gap: 1ch; padding: 0; background: color-mix(in srgb, var(--fg) 7%, var(--page)); }

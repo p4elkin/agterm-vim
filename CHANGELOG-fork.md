@@ -38,6 +38,11 @@ publishes an empty body with only a warning on stderr.
 - `session overlay push --page ID --value TEXT` queues a message for an open HTML page, and the page reads its messages
   with `session overlay pull` (or `GET /<token>/.agterm/pull` when a headless Linux session serves it). A pull removes
   nothing, so a reloaded page gets its history back. `pull --page ID` reads the same inbox from the command line.
+- webrev (`annotate-document`) can run as a live review. `--note-kinds` lets you mark each note Ask or Comment and gives
+  it an id such as `N3` in the records; `--on-send CMD` adds a Send button (`⇧⌘↵`) that hands over the notes written
+  so far while the page stays open, and runs CMD with them. Send needs no answered questions; Submit still ends the
+  review. On an agterm without `session overlay send` the first Send is refused, the page then hides Send and says so,
+  and Submit works.
 
 ### Removed
 

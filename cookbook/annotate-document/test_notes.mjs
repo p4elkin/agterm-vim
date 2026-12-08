@@ -1,0 +1,416 @@
+// Regression checks for assets/notes.js, the page's decisions without the DOM: node --test test_notes.mjs
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const source = readFileSync(new URL('./assets/notes.js', import.meta.url), 'utf8');
+const context = {};
+vm.runInNewContext(source, context);
+const rules = context.noteRules;
+
+// the page passes {lines, note} in noteKeys order: lines null for the file note, else "12" or "12-15"
+const own = (...items) => items.map(([lines, note]) => ({lines, note}));
+const doc = (kinds) => ({path: 'docs/plans/x.md', kinds});
+
+// the text the opt-in plan viewer slice puts in chat-reader testdata: a file note, an ask on a range, and a comment
+// whose body holds a line the record format escapes
+const FIXTURE = [
+  '## docs/plans/x.md (file-level)',
+  '<!-- webrev N4 comment -->',
+  'split this plan in two',
+  '',
+  '## docs/plans/x.md:12-15 ( )',
+  '<!-- webrev N3 ask -->',
+  'why not cache this?',
+  '',
+  '## docs/plans/x.md:40 ( )',
+  '<!-- webrev N1 comment -->',
+  'two lines,',
+  ' ## and one that looks like a header',
+  '',
+].join('\n');
+const FIXTURE_NOTES = own(
+  [null, {text: 'split this plan in two', kind: 'comment', id: 'N4'}],
+  ['12-15', {text: 'why not cache this?', kind: 'ask', id: 'N3'}],
+  ['40', {text: 'two lines,\n## and one that looks like a header', kind: 'comment', id: 'N1'}],
+);
+
+// chat-reader's parser (chat-reader/internal/annotate/parse.go) with the marker rule the plan gives it: the marker is
+// read on the first body line only, and comes off the comment
+const HEADER = /^## (.+?)(?::(\d+)(?:-(\d+))?)? \((file-level|\+|-| )\)$/;
+const MARKER = /^<!-- webrev (N[1-9][0-9]*) (ask|comment) -->$/;
+const parseRecords = (text) => {
+  const out = [];
+  let cur = null;
+  const flush = () => {
+    if (!cur) return;
+    if (cur.body.length && cur.body[cur.body.length - 1] === '') cur.body.pop();
+    const m = MARKER.exec(cur.body[0] || '');
+    if (m) cur.body.shift();
+    out.push({file: cur.file, line: cur.line, endLine: cur.endLine, type: cur.type, id: m ? m[1] : '', kind: m ? m[2] : '',
+      comment: cur.body.join('\n')});
+    cur = null;
+  };
+  const lines = text.split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  for (const line of lines) {
+    const h = line.startsWith('## ') && HEADER.exec(line);
+    if (h) {
+      flush();
+      const file = h[4] === 'file-level';
+      cur = {file: h[1], line: file ? 0 : Number(h[2]), endLine: file ? 0 : Number(h[3] || h[2]), type: file ? '' : h[4], body: []};
+      continue;
+    }
+    assert.ok(cur, 'text before the first header: ' + JSON.stringify(line));
+    cur.body.push(line.startsWith(' ') && line.trimStart().startsWith('## ') ? line.slice(1) : line);
+  }
+  flush();
+  return out;
+};
+
+test('a new note is a comment', () => {
+  const store = {next: 1};
+  assert.deepEqual({...rules.newNote('fix this', store)}, {text: 'fix this', kind: 'comment', id: 'N1'});
+  assert.equal(store.next, 2);
+});
+
+test('an edit keeps the id and takes the chosen kind', () => {
+  const store = {next: 5};
+  const note = {text: 'old', kind: 'comment', id: 'N2'};
+  assert.deepEqual({...rules.editNote(note, 'new', 'ask', store)}, {text: 'new', kind: 'ask', id: 'N2'});
+  assert.deepEqual({...rules.editNote(note, 'new', undefined, store)}, {text: 'new', kind: 'comment', id: 'N2'});
+  assert.deepEqual({...rules.editNote(undefined, 'first', 'ask', store)}, {text: 'first', kind: 'ask', id: 'N5'});
+  assert.equal(store.next, 6);
+});
+
+test('send needs no answered cards', () => {
+  // an unanswered question blocks Submit; the page test 'an unanswered card refuses Submit and lets Send through'
+  // shows it never reaches Send
+  assert.equal(rules.submitBlocked(2), true);
+  assert.equal(rules.submitBlocked(0), false);
+  // the send decision sees the last sent snapshot and the new one, nothing about cards
+  assert.equal(rules.sendDecision('', '## a.md:1 ( )\nx\n'), 'send');
+  assert.equal(rules.sendDecision('## a.md:1 ( )\nx\n', '## a.md:1 ( )\ny\n'), 'send');
+  // every note deleted after a send is a real snapshot too
+  assert.equal(rules.sendDecision('## a.md:1 ( )\nx\n', ''), 'send');
+});
+
+test('an unchanged snapshot is nothing new', () => {
+  assert.equal(rules.sendDecision('## a.md:1 ( )\nx\n', '## a.md:1 ( )\nx\n'), 'nothing new');
+  // a page with nothing written has nothing to send
+  assert.equal(rules.sendDecision('', ''), 'nothing new');
+});
+
+test('a sent reply is sent', () => {
+  assert.equal(rules.afterSendReply({ok: true}, 0).action, 'sent');
+  assert.equal(rules.afterSendReply({ok: true}, 1).action, 'sent');
+});
+
+test('a first 404 on send is retried once', () => {
+  assert.deepEqual({...rules.afterSendReply({status: 404}, 0)}, {action: 'retry', delay: 2000});
+  const second = rules.afterSendReply({status: 404}, 1);
+  assert.equal(second.action, 'refused');
+});
+
+test('a refused send hides Send and gives the message', () => {
+  const message = 'This agterm cannot send; Submit still sends everything';
+  const refusals = [
+    // an app that predates the command cannot decode it (ControlWire.invalidRequestMessage names the cmd)
+    'invalid request: Cannot initialize Command from invalid String value session.overlay.send',
+    'unknown command session.overlay.send',
+    // a build whose bridge does not let a page send
+    'session.overlay.send cannot be sent from a page',
+    // the forwarding refusal of a headless origin whose presenting Mac predates the command
+    'session.overlay.send cannot be forwarded: the presenting Mac is too old for it',
+    // a page shown for another Mac
+    'send on the Mac that opened the page',
+  ];
+  for (const error of refusals) {
+    assert.deepEqual({...rules.afterSendReply({bridge: true, error}, 0)}, {action: 'refused', message}, error);
+  }
+  // an old page server: no route (404 twice) or no method (405)
+  assert.deepEqual({...rules.afterSendReply({status: 404}, 1)}, {action: 'refused', message});
+  assert.deepEqual({...rules.afterSendReply({status: 405}, 0)}, {action: 'refused', message});
+});
+
+test('any other bridge error keeps Send', () => {
+  for (const error of ['session.overlay.send cannot be forwarded: the presenting Mac left', 'not connected', 'no overlay',
+    'invalid request: value is required', '']) {
+    const step = rules.afterSendReply({bridge: true, error}, 0);
+    assert.equal(step.action, 'failed', error);
+    assert.equal(step.message, 'send failed: ' + (error || 'no answer'));
+  }
+});
+
+test('a passing failure keeps Send', () => {
+  for (const reply of [{status: 500}, {status: 502}, {error: 'Load failed'}, {status: 409}]) {
+    const step = rules.afterSendReply(reply, 0);
+    assert.equal(step.action, 'failed', JSON.stringify(reply));
+    assert.match(step.message, /^send failed: /);
+  }
+  assert.match(rules.afterSendReply({status: 409}, 0).message, /already submitted/);
+});
+
+test('the marker line of an ask note', () => {
+  assert.equal(rules.markerLine({text: 'why?', kind: 'ask', id: 'N3'}), '<!-- webrev N3 ask -->');
+  assert.equal(rules.markerLine({text: 'ok', kind: 'comment', id: 'N12'}), '<!-- webrev N12 comment -->');
+});
+
+test('ids never reuse a deleted number', () => {
+  const store = {next: 1};
+  const a = rules.newNote('a', store);
+  const b = rules.newNote('b', store);
+  assert.deepEqual([a.id, b.id], ['N1', 'N2']);
+  // b is deleted: the counter stays where it is, so the next note is N3, and a note added above keeps no number
+  assert.equal(rules.newNote('c', store).id, 'N3');
+  // a reload restores the counter from storage, or from the highest kept id when storage lost it
+  const restored = rules.restoreNotes([['1', a], ['5', {text: 'c', kind: 'ask', id: 'N3'}]], {next: 1});
+  assert.equal(rules.newNote('d', restored.store).id, 'N4');
+  const kept = rules.restoreNotes([['1', a]], {next: 9});
+  assert.equal(rules.newNote('d', kept.store).id, 'N9');
+});
+
+test('a string restored from an older draft becomes a comment', () => {
+  const store = {next: 1};
+  assert.deepEqual({...rules.noteValue('old text', store)}, {text: 'old text', kind: 'comment', id: 'N1'});
+  assert.deepEqual({...rules.noteValue({text: 'kept', kind: 'ask', id: 'N7'}, store)}, {text: 'kept', kind: 'ask', id: 'N7'});
+  assert.equal(store.next, 8);
+  assert.equal(rules.noteValue({text: 'odd', kind: 'question', id: 'N2'}, store).kind, 'comment');
+  assert.equal(rules.noteValue(42, store), null);
+  // an upgraded string never takes the number of an object restored after it
+  const {notes} = rules.restoreNotes([['1', 'old'], ['2', {text: 'new', kind: 'ask', id: 'N1'}]], {next: 1});
+  // arrays made in the vm context are compared as plain data
+  assert.deepEqual(JSON.parse(JSON.stringify(notes.map(([k, n]) => [k, n.id]))), [['1', 'N2'], ['2', 'N1']]);
+});
+
+test('the snapshot matches the chat-reader grammar', () => {
+  assert.equal(rules.snapshot(doc(true), FIXTURE_NOTES, null), FIXTURE);
+  assert.deepEqual(parseRecords(FIXTURE), [
+    {file: 'docs/plans/x.md', line: 0, endLine: 0, type: '', id: 'N4', kind: 'comment', comment: 'split this plan in two'},
+    {file: 'docs/plans/x.md', line: 12, endLine: 15, type: ' ', id: 'N3', kind: 'ask', comment: 'why not cache this?'},
+    {file: 'docs/plans/x.md', line: 40, endLine: 40, type: ' ', id: 'N1', kind: 'comment',
+      comment: 'two lines,\n## and one that looks like a header'},
+  ]);
+});
+
+test('the json snapshot gives each note its id and kind', () => {
+  const replies = [{id: 'A1', lines: '3', picks: ['yes'], text: ''}];
+  assert.equal(rules.snapshot(doc(true), FIXTURE_NOTES.slice(0, 2), replies), JSON.stringify({path: 'docs/plans/x.md', notes: [
+    {lines: null, text: 'split this plan in two', id: 'N4', kind: 'comment'},
+    {lines: '12-15', text: 'why not cache this?', id: 'N3', kind: 'ask'},
+  ], replies}));
+});
+
+test('without note kinds the snapshot is the record text of before', () => {
+  // literals from the page's output() and result() before notes.js, for the same notes
+  assert.equal(rules.snapshot(doc(false), FIXTURE_NOTES, null), [
+    '## docs/plans/x.md (file-level)',
+    'split this plan in two',
+    '',
+    '## docs/plans/x.md:12-15 ( )',
+    'why not cache this?',
+    '',
+    '## docs/plans/x.md:40 ( )',
+    'two lines,',
+    ' ## and one that looks like a header',
+    '',
+  ].join('\n'));
+  assert.equal(rules.snapshot(doc(false), [], null), '');
+  assert.equal(rules.snapshot(doc(false), FIXTURE_NOTES.slice(1, 2), []),
+    '{"path":"docs/plans/x.md","notes":[{"lines":"12-15","text":"why not cache this?"}],"replies":[]}');
+});
+
+test('the editor hint offers save and send only while Send is there', () => {
+  assert.equal(rules.editorHint(true), '⌘↵ save · ⇧⌘↵ save and send · esc cancel');
+  assert.equal(rules.editorHint(false), '⌘↵ save · esc cancel');
+});
+
+test('a press while a send is in flight sends the latest snapshot after it', () => {
+  let s = {lastSent: '', inFlight: null, again: false};
+  let r = rules.sendPress(s, 'one');
+  assert.equal(r.act, 'post');
+  assert.equal(r.state.inFlight, 'one');
+  r = rules.sendPress(r.state, 'two');
+  assert.equal(r.act, 'queued');
+  // the first send lands: the latest is not what went, so it goes next, with no "Sent" for the older one
+  r = rules.sendSettled(r.state, {action: 'sent'}, 'two');
+  assert.equal(r.act, 'post');
+  assert.equal(r.state.inFlight, 'two');
+  assert.equal(r.state.lastSent, 'one');
+  r = rules.sendSettled(r.state, {action: 'sent'}, 'two');
+  assert.deepEqual([r.act, r.state.lastSent, r.state.inFlight], ['sent', 'two', null]);
+  // a press queued for a snapshot equal to what went is answered by that send
+  s = rules.sendPress(rules.sendPress({lastSent: '', inFlight: null, again: false}, 'a').state, 'a').state;
+  assert.equal(rules.sendSettled(s, {action: 'sent'}, 'a').act, 'sent');
+});
+
+test('a landed send that is not the latest says nothing', () => {
+  // the user saved more while it flew but did not press Send again
+  const s = rules.sendPress({lastSent: '', inFlight: null, again: false}, 'one').state;
+  const r = rules.sendSettled(s, {action: 'sent'}, 'two');
+  assert.deepEqual([r.act, r.state.lastSent, r.state.inFlight], ['quiet', 'one', null]);
+});
+
+test('a failed send keeps the last sent snapshot and drops the queued press', () => {
+  let s = rules.sendPress({lastSent: 'old', inFlight: null, again: false}, 'new').state;
+  s = rules.sendPress(s, 'newer').state;
+  const r = rules.sendSettled(s, {action: 'failed', message: 'send failed: HTTP 500'}, 'newer');
+  assert.deepEqual([r.act, r.state.lastSent, r.state.inFlight, r.state.again], ['failed', 'old', null, false]);
+  assert.equal(rules.sendSettled(s, {action: 'refused'}, 'newer').act, 'refused');
+});
+
+// shared.js on a stub page: enough DOM for the note store, the draft and Send, which these tests drive
+const sharedSource = readFileSync(new URL('./assets/shared.js', import.meta.url), 'utf8');
+// storage is a Map the test may share between two loads, which is a reload of the same page
+const loadPage = ({agentNotes = [], noteKinds = false, storage = new Map()} = {}) => {
+  const els = new Map();
+  // an element's querySelector answers the same child for the same selector, so a test can read what the page set
+  const el = () => {
+    const kids = new Map();
+    const e = {innerHTML: '', textContent: '', value: '', hidden: false, disabled: false, dataset: {}, style: {setProperty() {}},
+      classList: {toggle() {}, add() {}, remove() {}, contains: () => false}, addEventListener() {}, prepend() {},
+      append() {}, appendChild() {}, focus() {}, remove() {}, scrollIntoView() {}};
+    e.querySelector = (sel) => { if (!kids.has(sel)) kids.set(sel, el()); return kids.get(sel); };
+    return e;
+  };
+  const byId = (id) => { if (!els.has(id)) els.set(id, el()); return els.get(id); };
+  const created = [];
+  const make = () => { const e = el(); created.push(e); return e; };
+  const data = {path: 'docs/x.md', nonce: 'n', style: 'terminal', agent_notes: agentNotes, note_kinds: noteKinds, send: true};
+  const timers = [];
+  const requests = [];
+  const replies = [];
+  const ctx = {
+    JSON, Map, Set, Promise, Array, String, Number, Math, Error,
+    getComputedStyle: () => ({getPropertyValue: () => ''}),
+    document: {getElementById: (id) => (id === 'doc-data' ? {textContent: JSON.stringify(data)} : byId(id)),
+      querySelector: () => el(), documentElement: el(), createElement: make},
+    localStorage: {getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)},
+    location: {pathname: '/t/x'},
+    setTimeout: (fn, ms) => { timers.push({fn, ms}); return timers.length; },
+    clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
+    // the bridge: each request waits for the test to answer it, in order
+    agterm: {request: (cmd, {args} = {}) => new Promise((resolve, reject) => {
+      requests.push({cmd, value: args && args.value});
+      replies.push({resolve, reject});
+    })},
+  };
+  vm.runInNewContext(source + '\n(() => {\n' + sharedSource + `
+    function noteKeys() { return Array.from(notes.keys()).sort(); }
+    function relayout() {}
+    function reveal() {}
+    function revealEditor() {}
+    function fitArea() {}
+    var NOTE_PLACEHOLDER = 'note';
+    page = {storeNote, sendNotes, submit, answers, notes, sendBtn, sendAvailable, result, output, cardOf, openTarget,
+      restoreNotes, el: () => document.createElement('div')};
+  })()`, ctx);
+  const settle = () => new Promise((r) => setImmediate(r));
+  return {page: ctx.page, requests, timers, settle, el: byId, storage, created,
+    answer: async (i, error) => { if (error) replies[i].reject(new Error(error)); else replies[i].resolve({}); await settle(); }};
+};
+
+test('Send posts the pending draft at once, so a close right after it hands back the sent note', async () => {
+  const {page, requests, timers, settle} = loadPage();
+  page.storeNote('1-1', 'just saved');
+  page.sendNotes();
+  await settle();
+  const drafts = requests.filter((r) => r.cmd === 'session.overlay.draft');
+  assert.deepEqual(drafts.map((r) => r.value), ['## docs/x.md:1 ( )\njust saved\n']);
+  assert.deepEqual(requests.filter((r) => r.cmd === 'session.overlay.send').map((r) => r.value), ['## docs/x.md:1 ( )\njust saved\n']);
+  // the 500 ms timer that would have posted it is cleared
+  assert.ok(timers.every((t) => t.fn === null || t.ms !== 500));
+});
+
+test('Send hands over what Submit would send, a withdrawn --notes page included', async () => {
+  const card = {id: 'A1', kind: 'question', text: 'q', lines: [1, 1], options: [], multi: false};
+  const {page, requests, answer} = loadPage({agentNotes: [card]});
+  const sends = () => requests.filter((r) => r.cmd === 'session.overlay.send').map((r) => r.value);
+  // nothing written: nothing new, and the unanswered question does not block it
+  page.sendNotes();
+  assert.equal(page.sendBtn.textContent, 'Nothing new');
+  page.storeNote('2-2', 'x');
+  page.sendNotes();
+  await answer(requests.findIndex((r) => r.cmd === 'session.overlay.send'));
+  page.storeNote('2-2', '');
+  page.sendNotes();
+  assert.deepEqual(sends(), [
+    '{"path":"docs/x.md","notes":[{"lines":"2","text":"x"}],"replies":[]}',
+    '{"path":"docs/x.md","notes":[],"replies":[]}',
+  ]);
+});
+
+test('a note saved and sent while a send flies goes next, and only the latest says Sent', async () => {
+  const {page, requests, answer} = loadPage();
+  const sendAt = (n) => requests.map((r, i) => [r, i]).filter(([r]) => r.cmd === 'session.overlay.send')[n];
+  page.storeNote('1-1', 'one');
+  page.sendNotes();
+  page.storeNote('2-2', 'two');
+  page.sendNotes();
+  assert.equal(requests.filter((r) => r.cmd === 'session.overlay.send').length, 1);
+  await answer(sendAt(0)[1]);
+  assert.notEqual(page.sendBtn.textContent, 'Sent');
+  assert.equal(sendAt(1)[0].value, '## docs/x.md:1 ( )\none\n\n## docs/x.md:2 ( )\ntwo\n');
+  await answer(sendAt(1)[1]);
+  assert.equal(page.sendBtn.textContent, 'Sent');
+});
+
+test('a refusal hides Send for good, a passing bridge error keeps it', async () => {
+  let p = loadPage();
+  p.page.storeNote('1-1', 'x');
+  p.page.sendNotes();
+  await p.answer(p.requests.findIndex((r) => r.cmd === 'session.overlay.send'), 'session.overlay.send cannot be forwarded: the presenting Mac left');
+  assert.equal(p.page.sendAvailable(), true);
+  assert.equal(p.el('error').textContent, 'send failed: session.overlay.send cannot be forwarded: the presenting Mac left');
+  p = loadPage();
+  p.page.storeNote('1-1', 'x');
+  p.page.sendNotes();
+  await p.answer(p.requests.findIndex((r) => r.cmd === 'session.overlay.send'), 'send on the Mac that opened the page');
+  assert.equal(p.page.sendAvailable(), false);
+  assert.equal(p.el('error').textContent, 'This agterm cannot send; Submit still sends everything');
+});
+
+test('an unanswered card refuses Submit and lets Send through', async () => {
+  const card = {id: 'A1', kind: 'question', text: 'q', lines: [1, 1], options: [], multi: false};
+  const {page, requests} = loadPage({agentNotes: [card]});
+  page.cardOf.set('A1', page.el());
+  page.storeNote('2-2', 'x');
+  page.submit();
+  assert.equal(requests.filter((r) => r.cmd === 'session.overlay.submit').length, 0);
+  page.sendNotes();
+  assert.deepEqual(requests.filter((r) => r.cmd === 'session.overlay.send').map((r) => r.value),
+    ['{"path":"docs/x.md","notes":[{"lines":"2","text":"x"}],"replies":[]}']);
+});
+
+test('after a reload, Send with nothing changed is nothing new', async () => {
+  const storage = new Map();
+  const first = loadPage({storage});
+  first.page.storeNote('1-1', 'x');
+  first.page.sendNotes();
+  await first.answer(first.requests.findIndex((r) => r.cmd === 'session.overlay.send'));
+  // the theme change reloads the page, which restores its notes
+  const again = loadPage({storage});
+  again.page.restoreNotes(() => true);
+  again.page.sendNotes();
+  assert.equal(again.requests.filter((r) => r.cmd === 'session.overlay.send').length, 0);
+  assert.equal(again.page.sendBtn.textContent, 'Nothing new');
+  again.page.storeNote('2-2', 'y');
+  again.page.sendNotes();
+  assert.equal(again.requests.filter((r) => r.cmd === 'session.overlay.send').length, 1);
+});
+
+test('an editor open when Send is refused stops offering save and send', async () => {
+  const {page, requests, answer, created} = loadPage();
+  page.storeNote('1-1', 'x');
+  page.sendNotes();
+  const target = {value: () => '', saved: () => false, counted: () => false, place: (ed) => ed, store() {}, done() {}};
+  page.openTarget(target);
+  const editor = created.find((e) => e.className === 'editor');
+  const hint = () => editor.querySelector('.hint').textContent;
+  assert.equal(hint(), '⌘↵ save · ⇧⌘↵ save and send · esc cancel');
+  await answer(requests.findIndex((r) => r.cmd === 'session.overlay.send'), 'unknown command session.overlay.send');
+  assert.equal(page.sendAvailable(), false);
+  assert.equal(hint(), '⌘↵ save · esc cancel');
+});
