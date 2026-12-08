@@ -544,7 +544,7 @@ public enum LinkPolicy {
         return refLink(String(payload), patterns: [crossProjectRefPattern])
     }
 
-    /// Extensions a clicked path may carry: markdown for plannotator, the rest for revdiff.
+    /// Extensions a clicked path may carry: markdown for a webrev page, the rest for revdiff.
     static let openPathExtensions: Set<String> = [
         "md", "markdown", "swift", "py", "go", "ts", "tsx", "js", "jsx", "java", "kt", "sh", "zsh", "zig",
         "rs", "c", "h", "m", "mm", "yaml", "yml", "json", "toml", "conf",

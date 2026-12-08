@@ -123,7 +123,7 @@ Read `patches/ghostty/README.md` before touching either; when the pin moves, `gi
   opens in an overlay over it. Needs `0002-link-config.patch`, which implements the `link` config key
   upstream declares but cannot parse. ⚠️ Shift is required and not optional, for plain URLs too — the
   terminal links section of `.claude/rules/libghostty.md` says why.
-- **Clickable file paths** — the same chord on a path opens it over the pane, markdown in plannotator and
+- **Clickable file paths** — the same chord on a path opens it over the pane, markdown in a webrev page and
   code in revdiff, through `agterm-open-path`; a p4linux pane's path opens on p4linux. A bare name such as
   `links.conf` too, through an `agterm-path:` rule, found in the pane's repo, other rows' repos or zoxide's.
   Same terminal links section.

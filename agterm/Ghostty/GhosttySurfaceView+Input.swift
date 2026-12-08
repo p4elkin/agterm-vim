@@ -662,7 +662,7 @@ extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
         switch LinkPolicy.helperLink(for: raw) {
         case let .xchat(id): openXchatMessage(id)
         case let .openPath(path, line):
-            // the helper keeps the click (plannotator, revdiff); when it cannot start, upstream's page takes it
+            // the helper keeps the click (webrev, revdiff); when it cannot start, upstream's page takes it
             if !openFilePath(path, line: line) { followLink(raw, intent: intent, source: source) }
         case let .ref(payload): openRef(payload)
         case nil:
