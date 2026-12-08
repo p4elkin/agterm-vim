@@ -3,14 +3,16 @@
 
 Usage:
     webrev.py review FILE [--pane left|right] [--output PATH] [--title T] [--size N | --fit] [--notes NOTES] [--render]
-                          [--note-kinds] [--on-send CMD]
+                          [--note-kinds] [--on-send CMD] [--inbox CMD]
                                                                 open the page, wait, print annotations;
                                                                 with --notes the agent's notes are pinned to the
                                                                 document and the result is a JSON object;
                                                                 --render shows an .html or .htm file as it looks;
                                                                 --note-kinds gives each note an id and Ask or
                                                                 Comment; --on-send shows Send and pipes each sent
-                                                                snapshot to CMD while the page stays open
+                                                                snapshot to CMD while the page stays open;
+                                                                --inbox runs CMD every 2 s and pushes each JSON
+                                                                line it prints to the page's room panel
     webrev.py result PAGE_ID                                    read the outcome of an earlier page
     webrev.py render FILE OUT [--notes NOTES] [--render]        write the page without opening it
 
@@ -73,6 +75,18 @@ PANES = ("left", "right", "scratch")
 POLL_SECONDS = 1.0
 # how long one --on-send run may take before it is killed; the wait polls nothing meanwhile
 ON_SEND_TIMEOUT = 60.0
+# how often a pending page's --inbox command runs, and how long one run may take before it is killed
+INBOX_SECONDS = 2.0
+INBOX_TIMEOUT = 10.0
+# the largest value agterm queues for a page, measured as push_size does, and its refusal of a larger one
+PUSH_LIMIT = 64 * 1024
+PUSH_TOO_LARGE = "session.overlay.push value is over 64 KiB once JSON-escaped"
+# agterm's answer to a push for a page that ended, here while an --inbox round ran
+PUSH_ENDED = "no such page"
+# an app that predates session.overlay.push cannot decode it, or answers it as unknown
+PUSH_UNKNOWN = re.compile(r"^invalid request:.*session\.overlay\.push|^unknown command session\.overlay\.push\b", re.DOTALL)
+# swift-argument-parser's exit code for a usage error, which is how a CLI that predates push refuses the subcommand
+CLI_USAGE_EXIT = 64
 # how often a pending page looks at its session, and how long an active mark must stand still before it is replaced
 MARK_POLL_SECONDS = 10.0
 MARK_STILL_SECONDS = 30.0
@@ -111,9 +125,11 @@ class PageData:
     title: str = ""
     style: str = ""
     agent_notes: list[AgentNote] = field(default_factory=list)
-    # --note-kinds: each note carries an id and Ask or Comment; send: the page shows Send (--on-send)
+    # --note-kinds: each note carries an id and Ask or Comment; send: the page shows Send (--on-send); inbox: the page
+    # pulls the messages --inbox pushes and shows them in its room panel
     note_kinds: bool = False
     send: bool = False
+    inbox: bool = False
 
 
 @dataclass
@@ -138,6 +154,7 @@ class RenderPageData:
     agent_notes: list[AgentNote] = field(default_factory=list)
     note_kinds: bool = False
     send: bool = False
+    inbox: bool = False
 
 
 @dataclass
@@ -151,6 +168,7 @@ class ReviewOptions:
     render: bool = False
     note_kinds: bool = False
     on_send: str | None = None
+    inbox: str | None = None
 
 
 def display_path(path: Path) -> str:
@@ -185,8 +203,11 @@ def page_style() -> str:
 
 
 def fill_template(template: Path, title: str, style: str, data: object) -> str:
-    libs = {"MERMAID": ""}
-    sources = [("MARKDOWN_IT", MARKDOWN_IT), ("HIGHLIGHT", HIGHLIGHT), ("NOTES", NOTES), ("SHARED", SHARED)]
+    libs = {"MERMAID": "", "MARKDOWN_IT": ""}
+    sources = [("HIGHLIGHT", HIGHLIGHT), ("NOTES", NOTES), ("SHARED", SHARED)]
+    # the review page renders its document with markdown-it; the rendered-html page needs it only for room messages
+    if template != RENDER_TEMPLATE or getattr(data, "inbox", False):
+        sources.insert(0, ("MARKDOWN_IT", MARKDOWN_IT))
     if getattr(data, "kind", "") == "markdown" and MERMAID_FENCE.search(getattr(data, "source", "")):
         sources.append(("MERMAID", MERMAID))
     for name, path in sources:
@@ -567,18 +588,18 @@ def load_notes(path: Path, source: str) -> list[AgentNote]:
 
 
 def render(file: Path, out: Path, title: str = "", notes: Path | None = None, *, note_kinds: bool = False,
-           send: bool = False) -> None:
+           send: bool = False, inbox: bool = False) -> None:
     """Write the review page for file to out."""
     source = file.read_text(encoding="utf-8")
     agent_notes = load_notes(notes, source) if notes else []
     kind = doc_kind(file)
     data = PageData(display_path(file), kind, source, uuid.uuid4().hex, sidebar_shift(agterm_settings()), title, page_style(),
-                    agent_notes, note_kinds, send)
+                    agent_notes, note_kinds, send, inbox)
     out.write_text(build_page(data), encoding="utf-8")
 
 
 def render_html(file: Path, out: Path, title: str = "", notes: Path | None = None, *, note_kinds: bool = False,
-                send: bool = False) -> None:
+                send: bool = False, inbox: bool = False) -> None:
     """Write the rendered-html review page for file to out."""
     if file.suffix.lower() not in HTML_EXT:
         raise ValueError(f"--render takes an .html or .htm file, not {file.name}")
@@ -587,7 +608,7 @@ def render_html(file: Path, out: Path, title: str = "", notes: Path | None = Non
     nonce = uuid.uuid4().hex
     stamped, anchors = HtmlAnchors(source, nonce).stamp()
     data = RenderPageData(display_path(file), stamped, anchors, nonce, sidebar_shift(agterm_settings()), title,
-                          page_style(), agent_notes, note_kinds, send)
+                          page_style(), agent_notes, note_kinds, send, inbox)
     out.write_text(fill_template(RENDER_TEMPLATE, title or file.name, data.style, data), encoding="utf-8")
 
 
@@ -700,36 +721,190 @@ def run_on_send(cmd: str, snapshot: str) -> None:
         print(f"webrev: --on-send failed: {failure}", file=sys.stderr)
 
 
+def run_hook(cmd: str, stdin: object, out: object, err: object, timeout: float,
+             env: dict[str, str] | None = None) -> int | None:
+    """Run /bin/sh -c cmd and return its exit code, None when it was killed at the timeout.
+
+    Files stand in for pipes, so a large input cannot block on a hook that does not read it, and a child the hook
+    leaves behind cannot hold the wait open. The hook runs in a session of its own, so killing its group on a timeout,
+    Ctrl-C, SIGTERM or SIGHUP takes what it started too. A SIGKILL of the waiter leaves it running.
+    """
+    proc = subprocess.Popen(["/bin/sh", "-c", cmd], stdin=stdin, stdout=out, stderr=err, start_new_session=True, env=env)
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        # a timeout, Ctrl-C or SIGTERM's exit: the hook and what it started go with the wait
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def exit_failure(rc: int, out: object) -> str:
+    """Return a failed hook's exit line with the last line it wrote to out, any byte that is not UTF-8 replaced."""
+    out.seek(0)
+    last = next((line.strip() for line in reversed(out.read().splitlines()) if line.strip()), "")
+    return f"exit {rc}" + (f": {last}" if last else "")
+
+
 def hook_failure(cmd: str, snapshot: str) -> str:
     """Run cmd with snapshot on stdin; return why it failed, empty when it exited 0.
 
-    Files stand in for pipes, so a large snapshot cannot block on a hook that does not read it, and a child the hook
-    leaves behind cannot hold the wait open. The output never reaches stdout, which carries the annotations; it is
-    read back only for the failure line, with any byte that is not UTF-8 replaced. The hook runs in a session of its
-    own, so killing its group on a timeout, Ctrl-C, SIGTERM or SIGHUP takes what it started too. A SIGKILL of the
-    waiter leaves it running.
+    The output never reaches stdout, which carries the annotations; it is read back only for the failure line.
     """
     with tempfile.TemporaryFile("w+", encoding="utf-8") as stdin, \
             tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:
         stdin.write(snapshot)
         stdin.flush()
         stdin.seek(0)
-        proc = subprocess.Popen(["/bin/sh", "-c", cmd], stdin=stdin, stdout=out, stderr=out, start_new_session=True)
-        try:
-            rc = proc.wait(timeout=ON_SEND_TIMEOUT)
-        except subprocess.TimeoutExpired:
+        rc = run_hook(cmd, stdin, out, out, ON_SEND_TIMEOUT)
+        if rc is None:
             return f"timed out after {ON_SEND_TIMEOUT:g} s"
+        return exit_failure(rc, out) if rc else ""
+
+
+def push_size(value: str) -> int:
+    """Return value's size as agterm measures a pushed value (PageInbox.measure): its length once JSON-escaped, a
+    quote, backslash or slash 2 bytes, a control character 6, any other character its UTF-8 bytes."""
+    return sum(2 if c in '"\\/' else 6 if c < " " else len(c.encode("utf-8", "surrogatepass")) for c in value)
+
+
+def message_id(message: dict) -> str | None:
+    """Return a message's cursor: its id, a string or an integer, None when it has none the environment can carry (a
+    NUL or a lone surrogate cannot go into WEBREV_INBOX_AFTER)."""
+    mid = message.get("id")
+    if isinstance(mid, bool) or not isinstance(mid, (str, int)) or mid == "" or "\x00" in str(mid):
+        return None
+    try:
+        str(mid).encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return str(mid)
+
+
+def no_constant(name: str) -> object:
+    """Refuse NaN and Infinity, which Python's json reads and the page's JSON.parse does not."""
+    raise ValueError(f"{name} is not JSON")
+
+
+class Inbox:
+    """Inbox runs an --inbox command for a pending page and pushes each JSON object line it prints to the page.
+
+    The command runs every INBOX_SECONDS with WEBREV_INBOX_AFTER set to the cursor, the id of the last message pushed
+    (empty at first), so it prints what follows. Every message needs an id, which is what makes the cursor exact: a
+    line without one is dropped and the cursor stays. A run that fails or times out pushes nothing. A failed push ends
+    the round, and the next one asks again from the cursor: a message is never lost, and one that went is not asked
+    for again. A line that is not a JSON object, or is too large for agterm, is dropped, the cursor moving past a
+    message too large or without text. A push the app or the CLI cannot do stops the inbox, and so does a page that
+    ended meanwhile, quietly. Each distinct failure is one stderr line.
+    """
+
+    def __init__(self, cmd: str, page_id: str) -> None:
+        self.cmd = cmd
+        self.page_id = page_id
+        self.cursor = ""
+        self.due = time.monotonic()
+        self.stopped = False
+        self.said: set[str] = set()
+
+    def say(self, line: str) -> None:
+        if line in self.said:
+            return
+        if len(self.said) >= 256:
+            self.said.clear()
+        self.said.add(line)
+        print(f"webrev: {line}", file=sys.stderr)
+
+    def tick(self) -> None:
+        """Run a round when one is due."""
+        if self.stopped or time.monotonic() < self.due:
+            return
+        try:
+            self.round()
         finally:
-            # a timeout, Ctrl-C or SIGTERM's exit: the hook and what it started go with the wait
-            if proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-        if not rc:
-            return ""
-        out.seek(0)
-        last = next((line.strip() for line in reversed(out.read().splitlines()) if line.strip()), "")
-        return f"exit {rc}" + (f": {last}" if last else "")
+            self.due = time.monotonic() + INBOX_SECONDS
+
+    def round(self) -> None:
+        try:
+            lines, failure = self.read()
+        # ValueError: an environment Popen cannot pass, which message_id keeps out but must never end the wait
+        except (OSError, ValueError) as e:
+            lines, failure = [], str(e)
+        if failure:
+            self.say(f"--inbox failed: {failure}")
+            return
+        for line in lines:
+            if not self.feed(line.strip()):
+                return
+
+    def read(self) -> tuple[list[str], str]:
+        """Run the command once; return its stdout lines, or why it failed."""
+        env = {**os.environ, "WEBREV_INBOX_AFTER": self.cursor}
+        # newline="" keeps a carriage return where the command wrote it; a JSON line holds none but as space
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace", newline="") as out, \
+                tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
+            rc = run_hook(self.cmd, subprocess.DEVNULL, out, err, INBOX_TIMEOUT, env)
+            if rc is None:
+                return [], f"timed out after {INBOX_TIMEOUT:g} s"
+            if rc:
+                return [], exit_failure(rc, err)
+            out.seek(0)
+            # JSON allows U+2028 raw in a string, which splitlines would cut at
+            return out.read().split("\n"), ""
+
+    def feed(self, line: str) -> bool:
+        """Push one line; return False when the round must stop here."""
+        if not line:
+            return True
+        try:
+            message = json.loads(line, parse_constant=no_constant)
+        except (ValueError, RecursionError):
+            message = None
+        if not isinstance(message, dict):
+            self.say(f"--inbox line is not a JSON object, dropped: {line[:80]}")
+            return True
+        mid = message_id(message)
+        if mid is None:
+            self.say(f"--inbox line has no id, dropped: {line[:80]}")
+            return True
+        # the page shows no message without text; its id is real, so the cursor moves past it
+        text = message.get("text")
+        if not isinstance(text, str) or not text.strip():
+            self.say(f"--inbox message {mid} has no text, dropped: {line[:80]}")
+            self.cursor = mid
+            return True
+        # measured first: a line agterm would refuse never goes on a command line, which has its own limit
+        if push_size(line) > PUSH_LIMIT:
+            return self.skip(mid)
+        try:
+            res = agtermctl("session", "overlay", "push", "--page", self.page_id, "--value", line, "--json")
+        except OSError as e:
+            self.say(f"--inbox push failed: {e}")
+            return False
+        if res.returncode == 0:
+            self.cursor = mid
+            return True
+        why = failure_text(res)
+        if why == PUSH_TOO_LARGE:
+            return self.skip(mid)
+        # the page ended while the round ran: nothing more to feed, and the next poll reads its outcome
+        if why == PUSH_ENDED:
+            self.stopped = True
+            return False
+        if res.returncode == CLI_USAGE_EXIT or PUSH_UNKNOWN.search(why):
+            self.stopped = True
+            first = why.splitlines()[0] if why else f"exit {res.returncode}"
+            self.say(f"--inbox stopped: this agterm cannot push to a page ({first})")
+            return False
+        self.say(f"--inbox push failed: {why}")
+        return False
+
+    def skip(self, mid: str) -> bool:
+        self.say(f"--inbox message {mid} is over 64 KiB once JSON-escaped, skipped")
+        self.cursor = mid
+        return True
 
 
 def exit_for(state: str, text: str) -> int:
@@ -794,11 +969,13 @@ def active_since(session: str, pane: str) -> object:
     return node.get("statusChangedAt") if role == (node.get("statusPane") or "left") else None
 
 
-def wait_outcome(page_id: str, session: str, pane: str, on_send: str | None = None) -> tuple[str, str]:
+def wait_outcome(page_id: str, session: str, pane: str, on_send: str | None = None,
+                 inbox: str | None = None) -> tuple[str, str]:
     """keep both status writes on the same pane; agterm rejects another pane's reset.
 
     With on_send, a pending answer whose send count grew since the last poll runs it with the last snapshot on stdin.
-    Each snapshot is whole, so two sends inside one poll are one run.
+    Each snapshot is whole, so two sends inside one poll are one run. With inbox, a pending page gets what that command
+    prints, a round every INBOX_SECONDS starting with the first poll (Inbox).
     """
     target = ["--target", session]
     if pane in PANES:
@@ -812,6 +989,7 @@ def wait_outcome(page_id: str, session: str, pane: str, on_send: str | None = No
                for sig, code in ((signal.SIGTERM, 143), (signal.SIGHUP, 129))
                if signal.getsignal(sig) is not signal.SIG_IGN}
     sent_count = 0
+    feed = Inbox(inbox, page_id) if inbox else None
 
     def poll() -> tuple[str, str]:
         nonlocal sent_count
@@ -820,6 +998,8 @@ def wait_outcome(page_id: str, session: str, pane: str, on_send: str | None = No
             sent_count = sends
             sent = outcome.get("sent")
             run_on_send(on_send, sent if isinstance(sent, str) else "")
+        if feed and state == "pending":
+            feed.tick()
         return state, text
 
     try:
@@ -855,7 +1035,7 @@ def review(file: Path, opts: ReviewOptions) -> int:
     workdir = Path(tempfile.gettempdir()) / "webrev"
     workdir.mkdir(exist_ok=True)
     page_file = workdir / f"{uuid.uuid4().hex}.html"
-    live = {"note_kinds": opts.note_kinds, "send": bool(opts.on_send)}
+    live = {"note_kinds": opts.note_kinds, "send": bool(opts.on_send), "inbox": bool(opts.inbox)}
     if opts.render:
         render_html(file, page_file, opts.title, opts.notes, **live)
     else:
@@ -886,7 +1066,8 @@ def review(file: Path, opts: ReviewOptions) -> int:
         zoom_fit(page_id, session, width, height)
     if opts.output:
         write_backup(opts.output, "pending", page_id)
-    state, text = wait_outcome(page_id, session, opts.pane or os.environ.get("AGTERM_PANE", ""), opts.on_send)
+    state, text = wait_outcome(page_id, session, opts.pane or os.environ.get("AGTERM_PANE", ""), opts.on_send,
+                               opts.inbox)
     # the file backs theme reloads while the page is up, so a killed waiter or a failed read leaves it
     if state in ("submitted", "dismissed"):
         page_file.unlink(missing_ok=True)
@@ -932,6 +1113,9 @@ def main() -> int:
                           help="give each note an id (N1, N2, ...) and a kind, Ask or Comment, in the records")
     p_review.add_argument("--on-send", metavar="CMD",
                           help="show Send; each send runs /bin/sh -c CMD with the notes so far on stdin, the page staying open")
+    p_review.add_argument("--inbox", metavar="CMD",
+                          help="every 2 s run /bin/sh -c CMD with WEBREV_INBOX_AFTER set and show each JSON line it prints "
+                               "in the page's room panel")
     p_result = sub.add_parser("result", help="read the outcome of an earlier page")
     p_result.add_argument("page_id")
     p_render = sub.add_parser("render", help="write the page without opening it")
@@ -951,6 +1135,10 @@ def main() -> int:
         print("webrev: --fit sizes a short draft, which has no live review, and cannot be combined with --on-send",
               file=sys.stderr)
         return 1
+    if args.cmd == "review" and args.fit and args.inbox:
+        print("webrev: --fit sizes a short draft, which has no live review, and cannot be combined with --inbox",
+              file=sys.stderr)
+        return 1
     if args.cmd == "review" and args.fit and args.render:
         print("webrev: --fit sizes a short text draft and cannot be combined with --render", file=sys.stderr)
         return 1
@@ -958,7 +1146,7 @@ def main() -> int:
         if args.cmd == "review":
             size = 95 if args.size is None else args.size
             return review(args.file, ReviewOptions(args.pane, args.output, args.title, size, args.fit, args.notes, args.render,
-                                                   args.note_kinds, args.on_send))
+                                                   args.note_kinds, args.on_send, args.inbox))
         if args.cmd == "result":
             return result(args.page_id)
         if args.render:

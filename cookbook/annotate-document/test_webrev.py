@@ -985,7 +985,7 @@ class TestLiveReview(unittest.TestCase):
                 mock.patch.object(webrev, "wait_outcome", return_value=("submitted", "")) as w, \
                 mock.patch("sys.stdout"), mock.patch("sys.stderr"):
             self.assertEqual(webrev.review(doc, opts), 0)
-        self.assertEqual(w.call_args.args[3:], (opts.on_send,))
+        self.assertEqual(w.call_args.args[3:], (opts.on_send, opts.inbox))
         return pages
 
     def test_review_puts_live_flags_into_page_data(self) -> None:
@@ -998,6 +998,8 @@ class TestLiveReview(unittest.TestCase):
                 self.assertEqual([(p["note_kinds"], p["send"]) for p in pages], [(True, True)], name)
                 pages = self.opened_pages(doc, ReviewOptions(render=render, note_kinds=True))
                 self.assertEqual([(p["note_kinds"], p["send"]) for p in pages], [(True, False)], name)
+                pages = self.opened_pages(doc, ReviewOptions(render=render, inbox="flush run --room-feed"))
+                self.assertEqual([(p["note_kinds"], p["send"], p["inbox"]) for p in pages], [(False, False, True)], name)
 
     def test_plain_review_page_data_has_live_flags_off(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -1005,7 +1007,7 @@ class TestLiveReview(unittest.TestCase):
                 doc = Path(d) / name
                 doc.write_text(body, encoding="utf-8")
                 pages = self.opened_pages(doc, ReviewOptions(render=render))
-                self.assertEqual([(p["note_kinds"], p["send"]) for p in pages], [(False, False)], name)
+                self.assertEqual([(p["note_kinds"], p["send"], p["inbox"]) for p in pages], [(False, False, False)], name)
 
     def test_wait_outcome_pipes_each_new_send_to_on_send(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -1120,6 +1122,243 @@ class TestLiveReview(unittest.TestCase):
             (Path(d) / "a.html").write_text("<p>x</p>\n", encoding="utf-8")
             webrev.render_html(Path(d) / "a.html", Path(d) / "out.html")
             self.assertEqual((Path(d) / "out.html").read_text(encoding="utf-8").count(rules), 1)
+
+
+def pushed(seq: int = 1) -> subprocess.CompletedProcess[str]:
+    return done(0, json.dumps({"ok": True, "result": {"pageID": "P", "seq": seq}}))
+
+
+def refused(error: str, rc: int = 1) -> subprocess.CompletedProcess[str]:
+    return done(rc, json.dumps({"ok": False, "error": error}))
+
+
+class TestInbox(unittest.TestCase):
+    def wait(self, polls: int, inbox: str, push=None) -> tuple[list, list, str]:
+        """Run wait_outcome for polls pending reads, one a second on a fake clock, with --inbox; push answers each push
+        call (default: accepted). Return the clock time of every inbox run, the pushed values in order, and stderr."""
+        clock = {"now": 100.0}
+        reads = iter(range(polls + 1))
+        pushes: list = []
+        runs: list = []
+        push = push or (lambda value, n: pushed(n))
+        real_popen = subprocess.Popen
+        # webrev's own clock only: subprocess waits on the real one
+        fake_clock = mock.Mock(monotonic=lambda: clock["now"], sleep=lambda n: clock.update(now=clock["now"] + n))
+
+        def popen(*args, **kwargs):
+            runs.append(clock["now"])
+            return real_popen(*args, **kwargs)
+
+        def ctl(*args: str) -> subprocess.CompletedProcess[str]:
+            if args[:3] == ("session", "overlay", "result"):
+                if next(reads) == polls:
+                    return done(0, '{"outcome":"submitted","value":""}')
+                return pending()
+            if args[:3] == ("session", "overlay", "push"):
+                self.assertEqual(args[3:5], ("--page", "P"))
+                value = args[args.index("--value") + 1]
+                pushes.append(value)
+                return push(value, len(pushes))
+            return done()
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(webrev, "agtermctl", side_effect=ctl), \
+                mock.patch.object(webrev, "time", fake_clock), \
+                mock.patch.object(webrev.subprocess, "Popen", side_effect=popen), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(webrev.wait_outcome("P", "S", "", None, inbox), ("submitted", ""))
+        self.assertEqual(out.getvalue(), "")
+        return runs, pushes, err.getvalue()
+
+    def test_wait_outcome_runs_inbox_every_two_seconds_and_pushes_each_line(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            n = Path(d) / "n"
+            # each run prints two messages; the line goes to the page as printed, Cyrillic and slashes included
+            cmd = (f"echo x >> {n}; k=$(wc -l < {n} | tr -d ' '); "
+                   "printf '%s\\n' \"{\\\"text\\\": \\\"привет $k\\\", \\\"id\\\": \\\"a$k\\\"}\" "
+                   "\"{\\\"text\\\":\\\"a/b\\\",\\\"note\\\":\\\"N3\\\",\\\"id\\\":\\\"b$k\\\"}\"")
+            runs, pushes, err = self.wait(6, cmd)
+        # the first round runs at once, then every two seconds while the page is pending
+        self.assertEqual(runs, [100.0, 102.0, 104.0])
+        self.assertEqual(pushes, ['{"text": "привет 1", "id": "a1"}', '{"text":"a/b","note":"N3","id":"b1"}',
+                                  '{"text": "привет 2", "id": "a2"}', '{"text":"a/b","note":"N3","id":"b2"}',
+                                  '{"text": "привет 3", "id": "a3"}', '{"text":"a/b","note":"N3","id":"b3"}'])
+        self.assertEqual(err, "")
+
+    def test_inbox_gets_the_cursor_in_its_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            log, n = Path(d) / "log", Path(d) / "n"
+            # the second run prints a line without an id, which is dropped and leaves the cursor where it was; an
+            # integer id counts
+            cmd = (f"printf '[%s]\\n' \"${{WEBREV_INBOX_AFTER-unset}}\" >> {log}; echo x >> {n}; "
+                   f"case $(wc -l < {n} | tr -d ' ') in 1) echo '{{\"text\":\"a\",\"id\":\"m-7\"}}';; "
+                   "2) echo '{\"text\":\"b\"}';; 3) echo '{\"text\":\"c\",\"id\":12}';; esac")
+            _, pushes, err = self.wait(8, cmd)
+            self.assertEqual(log.read_text(), "[]\n[m-7]\n[m-7]\n[12]\n")
+        self.assertEqual([json.loads(v)["text"] for v in pushes], ["a", "c"])
+        self.assertEqual(err, 'webrev: --inbox line has no id, dropped: {"text":"b"}\n')
+
+    def test_a_failed_push_is_retried_from_the_last_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            # the feed prints what follows the cursor; the second push of the first round fails
+            cmd = (f"echo \"[$WEBREV_INBOX_AFTER]\" >> {log}; case \"$WEBREV_INBOX_AFTER\" in "
+                   "'') printf '%s\\n' '{\"text\":\"a\",\"id\":\"1\"}' '{\"text\":\"b\",\"id\":\"2\"}' "
+                   "'{\"text\":\"c\",\"id\":\"3\"}';; "
+                   "1) printf '%s\\n' '{\"text\":\"b\",\"id\":\"2\"}' '{\"text\":\"c\",\"id\":\"3\"}';; esac")
+            _, pushes, err = self.wait(6, cmd, lambda value, k: refused("no overlay") if k == 2 else pushed(k))
+            self.assertEqual(log.read_text(), "[]\n[1]\n[3]\n")
+        # the round stops at the failure, so c waits for the next one; nothing is pushed twice after it went
+        self.assertEqual([json.loads(v)["text"] for v in pushes], ["a", "b", "b", "c"])
+        self.assertEqual(err, "webrev: --inbox push failed: no overlay\n")
+
+    def test_inbox_line_that_is_not_a_json_object_is_dropped(self) -> None:
+        cmd = ("printf '%s\\n' 'not json' '[1,2]' '' '{\"text\":\"kept\",\"id\":\"1\"}'; "
+               "[ -n \"$WEBREV_INBOX_AFTER\" ] || echo '{\"text\":\"also\",\"id\":\"2\"}'; "
+               # JSON.parse on the page refuses these constants, so they are no JSON object either
+               "printf '%s\\n' '{\"text\":\"nan\",\"id\":\"9\",\"score\":NaN}' '{\"text\":\"inf\",\"id\":\"9\",\"x\":-Infinity}'")
+        _, pushes, err = self.wait(3, cmd)
+        self.assertEqual(pushes, ['{"text":"kept","id":"1"}', '{"text":"also","id":"2"}', '{"text":"kept","id":"1"}'])
+        # one line each, not one per round
+        self.assertEqual(err, "webrev: --inbox line is not a JSON object, dropped: not json\n"
+                              "webrev: --inbox line is not a JSON object, dropped: [1,2]\n"
+                              'webrev: --inbox line is not a JSON object, dropped: {"text":"nan","id":"9","score":NaN}\n'
+                              'webrev: --inbox line is not a JSON object, dropped: {"text":"inf","id":"9","x":-Infinity}\n')
+
+    def test_unknown_push_command_stops_the_inbox(self) -> None:
+        cases = (
+            # an app before push, through a new CLI
+            refused("invalid request: Cannot initialize Command from invalid String value session.overlay.push"),
+            refused("unknown command session.overlay.push"),
+            # a CLI before push: its argument parser refuses the subcommand
+            done(64, "", "Error: Unexpected argument 'push'\nUsage: agtermctl session overlay <subcommand>\n"),
+        )
+        for reply in cases:
+            with self.subTest(reply.stdout or reply.stderr):
+                runs, pushes, err = self.wait(6, "echo '{\"text\":\"a\",\"id\":\"1\"}'", lambda value, k, r=reply: r)
+                self.assertEqual((runs, len(pushes)), ([100.0], 1))
+                self.assertTrue(err.startswith("webrev: --inbox stopped: this agterm cannot push to a page"), err)
+                self.assertEqual(err.count("\n"), 1)
+
+    def test_slow_inbox_is_cut_at_its_timeout_and_polling_goes_on(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            cmd, pid, child = spawning_hook(Path(d))
+            # what a cut run printed before the timeout is not pushed
+            with mock.patch.object(webrev, "INBOX_TIMEOUT", 0.5):
+                runs, pushes, err = self.wait(3, "echo '{\"text\":\"early\",\"id\":\"1\"}'; " + cmd)
+            self.assertEqual(runs, [100.0, 102.0])
+            self.assertEqual(pushes, [])
+            self.assertEqual(err, "webrev: --inbox failed: timed out after 0.5 s\n")
+            self.assertTrue(gone(int(pid.read_text())))
+            self.assertTrue(gone(int(child.read_text())))
+
+    def test_a_failing_inbox_pushes_nothing_and_says_so_once(self) -> None:
+        _, pushes, err = self.wait(4, "echo '{\"text\":\"a\",\"id\":\"1\"}'; echo first >&2; echo why it failed >&2; exit 2")
+        self.assertEqual(pushes, [])
+        self.assertEqual(err, "webrev: --inbox failed: exit 2: why it failed\n")
+
+    def test_a_push_refused_for_size_is_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            big = Path(d) / "big"
+            # measured JSON-escaped: 32767 slashes are 65534 bytes, so the line is over 64 KiB with its own JSON
+            big.write_text(json.dumps({"text": "/" * 32767, "id": "2"}) + "\n")
+            cmd = (f"echo \"[$WEBREV_INBOX_AFTER]\" >> {log}; [ -n \"$WEBREV_INBOX_AFTER\" ] && exit 0; "
+                   f"echo '{{\"text\":\"a\",\"id\":\"1\"}}'; cat {big}; echo '{{\"text\":\"b\",\"id\":\"3\"}}'; "
+                   "echo '{\"text\":\"c\",\"id\":\"4\"}'")
+            # the app refuses c for size too: one it measures larger than this script does
+            _, pushes, err = self.wait(
+                3, cmd, lambda value, k: refused("session.overlay.push value is over 64 KiB once JSON-escaped")
+                if '"c"' in value else pushed(k))
+            # the big line is never handed to the CLI, and the cursor moves past both
+            self.assertEqual(log.read_text(), "[]\n[4]\n")
+        self.assertEqual([json.loads(v)["text"] for v in pushes], ["a", "b", "c"])
+        self.assertEqual(err, "webrev: --inbox message 2 is over 64 KiB once JSON-escaped, skipped\n"
+                              "webrev: --inbox message 4 is over 64 KiB once JSON-escaped, skipped\n")
+
+    def test_a_push_that_cannot_start_never_ends_the_wait(self) -> None:
+        def push(value: str, k: int) -> subprocess.CompletedProcess[str]:
+            raise OSError(7, "Argument list too long")
+        _, pushes, err = self.wait(2, "echo '{\"text\":\"a\",\"id\":\"1\"}'", push)
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(err, "webrev: --inbox push failed: [Errno 7] Argument list too long\n")
+
+    def test_a_message_without_text_is_dropped_and_passed(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            # the page shows no message without text, so it is never pushed; its id is real, so the cursor moves past
+            cmd = (f"echo \"[$WEBREV_INBOX_AFTER]\" >> {log}; [ -n \"$WEBREV_INBOX_AFTER\" ] && exit 0; "
+                   "printf '%s\\n' '{\"id\":\"41\",\"body\":\"x\"}' '{\"id\":\"42\",\"text\":42}' "
+                   "'{\"id\":\"43\",\"text\":\"  \"}'")
+            _, pushes, err = self.wait(3, cmd)
+            self.assertEqual(log.read_text(), "[]\n[43]\n")
+        self.assertEqual(pushes, [])
+        self.assertEqual(err, 'webrev: --inbox message 41 has no text, dropped: {"id":"41","body":"x"}\n'
+                              'webrev: --inbox message 42 has no text, dropped: {"id":"42","text":42}\n'
+                              'webrev: --inbox message 43 has no text, dropped: {"id":"43","text":"  "}\n')
+
+    def test_a_push_after_the_page_ended_stops_the_inbox_quietly(self) -> None:
+        # the page was submitted while the round ran; the next poll reports the outcome
+        runs, pushes, err = self.wait(4, "echo '{\"text\":\"a\",\"id\":\"1\"}'", lambda value, k: refused("no such page"))
+        self.assertEqual((runs, len(pushes)), ([100.0], 1))
+        self.assertEqual(err, "")
+
+    def test_an_id_that_cannot_reach_the_environment_is_dropped(self) -> None:
+        # a NUL or a lone surrogate cannot go into WEBREV_INBOX_AFTER, so such an id is no cursor
+        cmd = ("printf '%s\\n' '{\"text\":\"nul\",\"id\":\"a\\u0000b\"}' '{\"text\":\"sur\",\"id\":\"\\ud800\"}' "
+               "'{\"text\":\"ok\",\"id\":\"3\"}'")
+        _, pushes, err = self.wait(3, cmd)
+        self.assertEqual([json.loads(v)["text"] for v in pushes], ["ok", "ok"])
+        self.assertEqual(err.count("--inbox line has no id, dropped"), 2)
+
+    def test_a_cursor_the_environment_refuses_never_ends_the_wait(self) -> None:
+        feed = webrev.Inbox("true", "P")
+        feed.cursor = "a\x00b"
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            feed.round()
+        self.assertEqual(err.getvalue(), "webrev: --inbox failed: embedded null byte\n")
+
+    def test_push_measure_matches_agterm(self) -> None:
+        # what agterm's PageInbox.measure counts: quote, backslash and slash 2, a control character 6, else UTF-8
+        self.assertEqual(webrev.push_size('a"\\/'), 1 + 2 + 2 + 2)
+        self.assertEqual(webrev.push_size("п\x01\n"), 2 + 6 + 6)
+
+    def test_wait_outcome_without_inbox_never_pushes(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(webrev, "agtermctl", side_effect=[done(), pending(), pending(),
+                                                                    done(0, '{"outcome":"submitted","value":""}'),
+                                                                    done()]) as m, \
+                mock.patch.object(webrev.time, "sleep"), mock.patch("subprocess.Popen") as p:
+            self.assertEqual(webrev.wait_outcome("P", "S", ""), ("submitted", ""))
+        p.assert_not_called()
+        self.assertFalse([c for c in m.call_args_list if c.args[:3] == ("session", "overlay", "push")])
+
+    def test_main_refuses_fit_with_inbox(self) -> None:
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "draft.txt", "--fit", "--inbox", "true"]), \
+                mock.patch("sys.stderr", err), mock.patch.object(webrev, "review") as m:
+            self.assertEqual(webrev.main(), 1)
+        m.assert_not_called()
+        self.assertIn("--inbox", err.getvalue())
+
+    def test_main_passes_inbox(self) -> None:
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.md", "--inbox", "flush run --room-feed"]), \
+                mock.patch.object(webrev, "review", return_value=0) as m:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args[1], ReviewOptions(inbox="flush run --room-feed"))
+
+    def test_render_page_inlines_markdown_it_only_with_inbox(self) -> None:
+        lib = webrev.MARKDOWN_IT.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.html").write_text("<p>x</p>\n", encoding="utf-8")
+            for inbox, count in ((False, 0), (True, 1)):
+                webrev.render_html(Path(d) / "a.html", Path(d) / "out.html", inbox=inbox)
+                page = (Path(d) / "out.html").read_text(encoding="utf-8")
+                self.assertEqual(page.count(lib), count)
+                self.assertNotIn("__WEBREV_", page.split('id="doc-data"', 1)[1].split("</script>", 1)[1])
+        # the markdown page has it for the document anyway
+        self.assertEqual(webrev.build_page(PageData("a.md", "markdown", "x", "n1")).count(lib), 1)
 
 
 if __name__ == "__main__":

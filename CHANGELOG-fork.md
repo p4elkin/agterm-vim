@@ -43,6 +43,10 @@ publishes an empty body with only a warning on stderr.
   so far while the page stays open, and runs CMD with them. Send needs no answered questions; Submit still ends the
   review. On an agterm without `session overlay send` the first Send is refused, the page then hides Send and says so,
   and Submit works.
+- webrev's `--inbox CMD` shows messages on the open review page: the script runs CMD every 2 seconds and pushes each
+  JSON line it prints, and the page lists them in a room panel (`r`). A message that names one of your notes, such as
+  `N3`, also shows in a box under that note. On an agterm without `session overlay push` and `pull` there is no panel,
+  and the review works as before.
 
 ### Removed
 
