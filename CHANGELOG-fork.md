@@ -35,6 +35,11 @@ publishes an empty body with only a warning on stderr.
   Linux session serves. `session overlay result --page` then answers `pending` with `sends`, the count, and `sent`,
   the last notes; a page that never sent answers as before. A headless session whose presenting Mac predates the
   command refuses it by name instead of dropping that Mac's link.
+- webrev (`annotate-document`) can run as a live review. `--note-kinds` lets you mark each note Ask or Comment and gives
+  it an id such as `N3` in the records; `--on-send CMD` adds a Send button (`⇧⌘↵`) that hands over the notes written
+  so far while the page stays open, and runs CMD with them. Send needs no answered questions; Submit still ends the
+  review. On an agterm without `session overlay send` the first Send is refused, the page then hides Send and says so,
+  and Submit works.
 
 ### Removed
 

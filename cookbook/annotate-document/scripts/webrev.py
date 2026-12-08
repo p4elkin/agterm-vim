@@ -3,10 +3,14 @@
 
 Usage:
     webrev.py review FILE [--pane left|right] [--output PATH] [--title T] [--size N | --fit] [--notes NOTES] [--render]
+                          [--note-kinds] [--on-send CMD]
                                                                 open the page, wait, print annotations;
                                                                 with --notes the agent's notes are pinned to the
                                                                 document and the result is a JSON object;
-                                                                --render shows an .html or .htm file as it looks
+                                                                --render shows an .html or .htm file as it looks;
+                                                                --note-kinds gives each note an id and Ask or
+                                                                Comment; --on-send shows Send and pipes each sent
+                                                                snapshot to CMD while the page stays open
     webrev.py result PAGE_ID                                    read the outcome of an earlier page
     webrev.py render FILE OUT [--notes NOTES] [--render]        write the page without opening it
 
@@ -18,6 +22,7 @@ empty when none), 3 closed without Submit with a draft (stdout holds it, in the 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import html
 import json
 import math
@@ -40,11 +45,14 @@ MARKDOWN_IT = ASSETS / "markdown-it-14.1.0.min.js"
 HIGHLIGHT = ASSETS / "highlight-11.11.1.min.js"
 # about 5.7 MB, so a page inlines it only when its markdown holds a mermaid fence
 MERMAID = ASSETS / "mermaid-12.4.1.min.js"
-MERMAID_FENCE = re.compile(r"^(?:[ \t]*(?:>|[-+*][ \t]|\d+[.)][ \t]))*[ \t]*(`{3,}|~{3,})[ \t]*mermaid(?=\s|$)", re.M)
+MERMAID_FENCE = re.compile(r"^(?:[ \t]*(?:>|[-+*][ \t]|\d+[.)][ \t]))*[ \t]*(`{3,}|~{3,})[ \t]*mermaid(?=\s|$)",
+                           re.MULTILINE)
 TEMPLATE = ASSETS / "page.html"
 RENDER_TEMPLATE = ASSETS / "render.html"
 STYLESHEET = ASSETS / "webrev.css"
 SHARED = ASSETS / "shared.js"
+# the page's decisions about notes and Send, inlined ahead of shared.js
+NOTES = ASSETS / "notes.js"
 MARKDOWN_EXT = {".md", ".markdown", ".mdx"}
 HTML_EXT = {".html", ".htm"}
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
@@ -63,6 +71,8 @@ NOTE_KEYS = {"kind", "text", "lines", "options", "multi"}
 NOTE_LINES = re.compile(r"(\d+)(?:-(\d+))?")
 PANES = ("left", "right", "scratch")
 POLL_SECONDS = 1.0
+# how long one --on-send run may take before it is killed; the wait polls nothing meanwhile
+ON_SEND_TIMEOUT = 60.0
 # how often a pending page looks at its session, and how long an active mark must stand still before it is replaced
 MARK_POLL_SECONDS = 10.0
 MARK_STILL_SECONDS = 30.0
@@ -101,6 +111,9 @@ class PageData:
     title: str = ""
     style: str = ""
     agent_notes: list[AgentNote] = field(default_factory=list)
+    # --note-kinds: each note carries an id and Ask or Comment; send: the page shows Send (--on-send)
+    note_kinds: bool = False
+    send: bool = False
 
 
 @dataclass
@@ -123,6 +136,8 @@ class RenderPageData:
     title: str = ""
     style: str = ""
     agent_notes: list[AgentNote] = field(default_factory=list)
+    note_kinds: bool = False
+    send: bool = False
 
 
 @dataclass
@@ -134,6 +149,8 @@ class ReviewOptions:
     fit: bool = False
     notes: Path | None = None
     render: bool = False
+    note_kinds: bool = False
+    on_send: str | None = None
 
 
 def display_path(path: Path) -> str:
@@ -169,7 +186,7 @@ def page_style() -> str:
 
 def fill_template(template: Path, title: str, style: str, data: object) -> str:
     libs = {"MERMAID": ""}
-    sources = [("MARKDOWN_IT", MARKDOWN_IT), ("HIGHLIGHT", HIGHLIGHT), ("SHARED", SHARED)]
+    sources = [("MARKDOWN_IT", MARKDOWN_IT), ("HIGHLIGHT", HIGHLIGHT), ("NOTES", NOTES), ("SHARED", SHARED)]
     if getattr(data, "kind", "") == "markdown" and MERMAID_FENCE.search(getattr(data, "source", "")):
         sources.append(("MERMAID", MERMAID))
     for name, path in sources:
@@ -549,17 +566,19 @@ def load_notes(path: Path, source: str) -> list[AgentNote]:
         raise ValueError(f"notes {path}: {e}") from e
 
 
-def render(file: Path, out: Path, title: str = "", notes: Path | None = None) -> None:
+def render(file: Path, out: Path, title: str = "", notes: Path | None = None, *, note_kinds: bool = False,
+           send: bool = False) -> None:
     """Write the review page for file to out."""
     source = file.read_text(encoding="utf-8")
     agent_notes = load_notes(notes, source) if notes else []
     kind = doc_kind(file)
     data = PageData(display_path(file), kind, source, uuid.uuid4().hex, sidebar_shift(agterm_settings()), title, page_style(),
-                    agent_notes)
+                    agent_notes, note_kinds, send)
     out.write_text(build_page(data), encoding="utf-8")
 
 
-def render_html(file: Path, out: Path, title: str = "", notes: Path | None = None) -> None:
+def render_html(file: Path, out: Path, title: str = "", notes: Path | None = None, *, note_kinds: bool = False,
+                send: bool = False) -> None:
     """Write the rendered-html review page for file to out."""
     if file.suffix.lower() not in HTML_EXT:
         raise ValueError(f"--render takes an .html or .htm file, not {file.name}")
@@ -568,7 +587,7 @@ def render_html(file: Path, out: Path, title: str = "", notes: Path | None = Non
     nonce = uuid.uuid4().hex
     stamped, anchors = HtmlAnchors(source, nonce).stamp()
     data = RenderPageData(display_path(file), stamped, anchors, nonce, sidebar_shift(agterm_settings()), title,
-                          page_style(), agent_notes)
+                          page_style(), agent_notes, note_kinds, send)
     out.write_text(fill_template(RENDER_TEMPLATE, title or file.name, data.style, data), encoding="utf-8")
 
 
@@ -646,17 +665,71 @@ def failure_text(res: subprocess.CompletedProcess[str]) -> str:
     return err if isinstance(err, str) else raw
 
 
-def read_outcome(page_id: str) -> tuple[str, str]:
-    """Return (state, text): submitted with the annotations, dismissed, pending, or error with its message."""
+def read_page(page_id: str) -> tuple[str, str, dict]:
+    """Return (state, text, outcome): read_outcome's pair and the whole answer, which carries a page's sends."""
     res = agtermctl("session", "overlay", "result", "--page", page_id)
     try:
         outcome = json.loads(res.stdout)
     except json.JSONDecodeError:
-        return "error", (res.stderr or res.stdout).strip() or f"agtermctl exited {res.returncode}"
-    state = outcome.get("outcome", "")
+        return "error", (res.stderr or res.stdout).strip() or f"agtermctl exited {res.returncode}", {}
+    state = outcome.get("outcome", "") if isinstance(outcome, dict) else ""
     if state not in ("submitted", "dismissed", "pending"):
-        return "error", f"unexpected outcome: {res.stdout.strip()}"
-    return state, outcome.get("value", "")
+        return "error", f"unexpected outcome: {res.stdout.strip()}", {}
+    return state, outcome.get("value", ""), outcome
+
+
+def read_outcome(page_id: str) -> tuple[str, str]:
+    """Return (state, text): submitted with the annotations, dismissed, pending, or error with its message."""
+    state, text, _ = read_page(page_id)
+    return state, text
+
+
+def sends_of(outcome: dict) -> int:
+    """Return how many times a pending page sent; agterm leaves the count out before the first send."""
+    sends = outcome.get("sends")
+    return sends if isinstance(sends, int) and not isinstance(sends, bool) else 0
+
+
+def run_on_send(cmd: str, snapshot: str) -> None:
+    """Pipe one sent snapshot to cmd; a failure is one line on stderr and the wait goes on."""
+    try:
+        failure = hook_failure(cmd, snapshot)
+    except OSError as e:
+        failure = str(e)
+    if failure:
+        print(f"webrev: --on-send failed: {failure}", file=sys.stderr)
+
+
+def hook_failure(cmd: str, snapshot: str) -> str:
+    """Run cmd with snapshot on stdin; return why it failed, empty when it exited 0.
+
+    Files stand in for pipes, so a large snapshot cannot block on a hook that does not read it, and a child the hook
+    leaves behind cannot hold the wait open. The output never reaches stdout, which carries the annotations; it is
+    read back only for the failure line, with any byte that is not UTF-8 replaced. The hook runs in a session of its
+    own, so killing its group on a timeout, Ctrl-C, SIGTERM or SIGHUP takes what it started too. A SIGKILL of the
+    waiter leaves it running.
+    """
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as stdin, \
+            tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out:
+        stdin.write(snapshot)
+        stdin.flush()
+        stdin.seek(0)
+        proc = subprocess.Popen(["/bin/sh", "-c", cmd], stdin=stdin, stdout=out, stderr=out, start_new_session=True)
+        try:
+            rc = proc.wait(timeout=ON_SEND_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return f"timed out after {ON_SEND_TIMEOUT:g} s"
+        finally:
+            # a timeout, Ctrl-C or SIGTERM's exit: the hook and what it started go with the wait
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        if not rc:
+            return ""
+        out.seek(0)
+        last = next((line.strip() for line in reversed(out.read().splitlines()) if line.strip()), "")
+        return f"exit {rc}" + (f": {last}" if last else "")
 
 
 def exit_for(state: str, text: str) -> int:
@@ -721,22 +794,41 @@ def active_since(session: str, pane: str) -> object:
     return node.get("statusChangedAt") if role == (node.get("statusPane") or "left") else None
 
 
-def wait_outcome(page_id: str, session: str, pane: str) -> tuple[str, str]:
-    """keep both status writes on the same pane; agterm rejects another pane's reset."""
+def wait_outcome(page_id: str, session: str, pane: str, on_send: str | None = None) -> tuple[str, str]:
+    """keep both status writes on the same pane; agterm rejects another pane's reset.
+
+    With on_send, a pending answer whose send count grew since the last poll runs it with the last snapshot on stdin.
+    Each snapshot is whole, so two sends inside one poll are one run.
+    """
     target = ["--target", session]
     if pane in PANES:
         target += ["--pane", pane]
     if pane_id := os.environ.get("AGTERM_PANE_ID"):
         target += ["--pane-id", pane_id]
     agtermctl("session", "status", "blocked", "--blink", *target)
-    prev = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    # a kill or a hangup unwinds, so the finally below and a running --on-send hook's own are not skipped
+    # a signal the waiter inherited as ignored (nohup) stays ignored
+    handled = {sig: signal.signal(sig, lambda *_, code=code: sys.exit(code))
+               for sig, code in ((signal.SIGTERM, 143), (signal.SIGHUP, 129))
+               if signal.getsignal(sig) is not signal.SIG_IGN}
+    sent_count = 0
+
+    def poll() -> tuple[str, str]:
+        nonlocal sent_count
+        state, text, outcome = read_page(page_id)
+        if on_send and state == "pending" and (sends := sends_of(outcome)) > sent_count:
+            sent_count = sends
+            sent = outcome.get("sent")
+            run_on_send(on_send, sent if isinstance(sent, str) else "")
+        return state, text
+
     try:
-        state, text = read_outcome(page_id)
+        state, text = poll()
         seen, seen_at = None, 0.0
         look_at = time.monotonic() + MARK_POLL_SECONDS
         while state == "pending":
             time.sleep(POLL_SECONDS)
-            state, text = read_outcome(page_id)
+            state, text = poll()
             # the agent's hooks set active once the call is in the background, and a stopped turn never unsets it;
             # a working one rewrites the mark, which moves its time
             if state == "pending" and (now := time.monotonic()) >= look_at:
@@ -748,7 +840,8 @@ def wait_outcome(page_id: str, session: str, pane: str) -> tuple[str, str]:
                     agtermctl("session", "status", "blocked", "--blink", *target)
         return state, text
     finally:
-        signal.signal(signal.SIGTERM, prev)
+        for sig, prev in handled.items():
+            signal.signal(sig, prev)
         # idle, not a saved snapshot: replaying one could claim another pane's block,
         # and an agent's own status hooks set its next state
         agtermctl("session", "status", "idle", *target)
@@ -762,10 +855,11 @@ def review(file: Path, opts: ReviewOptions) -> int:
     workdir = Path(tempfile.gettempdir()) / "webrev"
     workdir.mkdir(exist_ok=True)
     page_file = workdir / f"{uuid.uuid4().hex}.html"
+    live = {"note_kinds": opts.note_kinds, "send": bool(opts.on_send)}
     if opts.render:
-        render_html(file, page_file, opts.title, opts.notes)
+        render_html(file, page_file, opts.title, opts.notes, **live)
     else:
-        render(file, page_file, opts.title, opts.notes)
+        render(file, page_file, opts.title, opts.notes, **live)
     cmd = ["session", "overlay", "open", "--html", str(page_file), "--chromeless", "--js", "--target", session, "--json"]
     # agterm refuses --size-percent with --pane, a pane overlay is always full; it takes points only with a percent
     points = bool(opts.fit and not opts.pane)
@@ -792,7 +886,7 @@ def review(file: Path, opts: ReviewOptions) -> int:
         zoom_fit(page_id, session, width, height)
     if opts.output:
         write_backup(opts.output, "pending", page_id)
-    state, text = wait_outcome(page_id, session, opts.pane or os.environ.get("AGTERM_PANE", ""))
+    state, text = wait_outcome(page_id, session, opts.pane or os.environ.get("AGTERM_PANE", ""), opts.on_send)
     # the file backs theme reloads while the page is up, so a killed waiter or a failed read leaves it
     if state in ("submitted", "dismissed"):
         page_file.unlink(missing_ok=True)
@@ -834,6 +928,10 @@ def main() -> int:
     p_review.add_argument("--fit", action="store_true", help="size the overlay for a short draft: as wide as its longest line within 60..100 columns, as tall as its text")
     p_review.add_argument("--notes", type=Path, help="agent notes file (JSON) pinned to the document; the result becomes JSON")
     p_review.add_argument("--render", action="store_true", help="review an .html file as the rendered page instead of its source")
+    p_review.add_argument("--note-kinds", action="store_true",
+                          help="give each note an id (N1, N2, ...) and a kind, Ask or Comment, in the records")
+    p_review.add_argument("--on-send", metavar="CMD",
+                          help="show Send; each send runs /bin/sh -c CMD with the notes so far on stdin, the page staying open")
     p_result = sub.add_parser("result", help="read the outcome of an earlier page")
     p_result.add_argument("page_id")
     p_render = sub.add_parser("render", help="write the page without opening it")
@@ -849,13 +947,18 @@ def main() -> int:
     if args.cmd == "review" and args.fit and args.notes:
         print("webrev: --fit sizes the overlay from the document alone and cannot be combined with --notes", file=sys.stderr)
         return 1
+    if args.cmd == "review" and args.fit and args.on_send:
+        print("webrev: --fit sizes a short draft, which has no live review, and cannot be combined with --on-send",
+              file=sys.stderr)
+        return 1
     if args.cmd == "review" and args.fit and args.render:
         print("webrev: --fit sizes a short text draft and cannot be combined with --render", file=sys.stderr)
         return 1
     try:
         if args.cmd == "review":
             size = 95 if args.size is None else args.size
-            return review(args.file, ReviewOptions(args.pane, args.output, args.title, size, args.fit, args.notes, args.render))
+            return review(args.file, ReviewOptions(args.pane, args.output, args.title, size, args.fit, args.notes, args.render,
+                                                   args.note_kinds, args.on_send))
         if args.cmd == "result":
             return result(args.page_id)
         if args.render:

@@ -204,6 +204,11 @@ that was fixed, failing to compile on `std.ArrayList` initialization — `= .{}`
     ⚠️ A new upstream call to `catalogPool(forSession:)` compiles and leaves a host row on its own connection.
   - `TerminalSurface.swift`, `GhosttySurfaceView.swift`: `releaseForSleep`.
 - `.claude/rules/keymap.md`, `README.md`, `cookbook/` — text conflicts, keep both sides.
+- `cookbook/annotate-document/{scripts/webrev.py,assets/shared.js,assets/page.html,assets/render.html}` — @umputun's
+  webrev recipe, which the fork changes deeply: drafts, Send (`--on-send`), note ids and kinds (`--note-kinds`),
+  and `assets/notes.js`, inlined ahead of `shared.js`. An upstream edit to the note Map, `output()`, `result()`,
+  `openTarget` or the `⌘↵` handling in `noteKeyDown` lands on fork code: notes are `{text, kind, id}` read through
+  `noteText`, and `⇧⌘↵` is Send. Run `python3 test_webrev.py` and `node --test test_notes.mjs` after the merge.
 - `plugins/agterm/skills/agterm/{reference,SKILL}.md` and the `zmx attach` help in `ZmxCommands.swift` — upstream
   still says a remote row is never saved or restored; the fork says it is (`RemoteRowBook`). Keep the fork's
   sentence when upstream edits around it.

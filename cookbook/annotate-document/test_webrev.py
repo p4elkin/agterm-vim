@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Regression checks for webrev.py."""
 
+from __future__ import annotations
+
 import argparse
 import importlib.util
 import io
@@ -11,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -253,6 +256,44 @@ class TestOutcome(unittest.TestCase):
         self.assertEqual(e.exception.code, 143)
         self.assertEqual(m.call_args_list[-1].args, ("session", "status", "idle", "--target", "S", "--pane", "left"))
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_wait_outcome_restores_on_sighup(self) -> None:
+        # a hangup unwinds like SIGTERM, so a running --on-send hook is killed by its finally too
+        before = signal.getsignal(signal.SIGHUP)
+
+        def ctl(*args: str) -> subprocess.CompletedProcess[str]:
+            if args[1] == "overlay":
+                os.kill(os.getpid(), signal.SIGHUP)
+                return done(1, '{"outcome":"pending"}')
+            return done()
+
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(webrev, "agtermctl", side_effect=ctl) as m, \
+                mock.patch("time.sleep"), self.assertRaises(SystemExit) as e:
+            webrev.wait_outcome("id", "S", "left")
+        self.assertEqual(e.exception.code, 129)
+        self.assertEqual(m.call_args_list[-1].args, ("session", "status", "idle", "--target", "S", "--pane", "left"))
+        self.assertIs(signal.getsignal(signal.SIGHUP), before)
+
+    def test_wait_outcome_keeps_an_inherited_ignore(self) -> None:
+        # a waiter started under nohup (or with SIGTERM ignored) keeps waiting through the signal it was told to ignore
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(sig=sig.name):
+                before = signal.signal(sig, signal.SIG_IGN)
+                replies = iter([done(1, '{"outcome":"pending"}'), done(0, '{"outcome":"submitted","value":""}')])
+
+                def ctl(*args: str, sig: signal.Signals = sig, replies: object = replies) -> subprocess.CompletedProcess[str]:
+                    if args[1] == "overlay":
+                        os.kill(os.getpid(), sig)
+                        return next(replies)
+                    return done()
+
+                try:
+                    with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(webrev, "agtermctl", side_effect=ctl), \
+                            mock.patch("time.sleep"):
+                        self.assertEqual(webrev.wait_outcome("id", "S", "left"), ("submitted", ""))
+                    self.assertIs(signal.getsignal(sig), signal.SIG_IGN)
+                finally:
+                    signal.signal(sig, before)
 
 
 class TestControl(unittest.TestCase):
@@ -881,6 +922,204 @@ class TestRender(unittest.TestCase):
         self.assertEqual(page.count(webrev.SHARED.read_text(encoding="utf-8")), 1)
         self.assertIn("<title>a &lt;b&gt;</title>", page)
         self.assertIn("__WEBREV_TITLE__ /*__WEBREV_SHARED__*/", doc_data(page)["stamped"])
+
+
+def pending(sends: int | None = None, sent: str = "") -> subprocess.CompletedProcess[str]:
+    outcome = {"pageID": "P", "outcome": "pending"}
+    if sends is not None:
+        outcome |= {"sends": sends, "sent": sent}
+    return done(1, json.dumps(outcome))
+
+
+def spawning_hook(d: Path) -> tuple[str, Path, Path]:
+    """A hook that starts a child of its own and waits on it: the command and the files holding both pids."""
+    pid, child = d / "pid", d / "child"
+    return f"sleep 30 & echo $! > {child}; echo $$ > {pid}; wait", pid, child
+
+
+def pids_written(*files: Path) -> None:
+    for _ in range(300):
+        if all(f.exists() and f.read_text().strip() for f in files):
+            return
+        time.sleep(0.01)
+
+
+def gone(pid: int) -> bool:
+    """Whether pid is dead; an orphan is a zombie until launchd or init reaps it, so give that a moment."""
+    for _ in range(300):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
+        if ps.stdout.strip().startswith("Z"):
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class TestLiveReview(unittest.TestCase):
+    def wait(self, results: list, on_send: str | None) -> tuple[tuple[str, str], list, str]:
+        """Run wait_outcome over the result replies in turn; return its answer, every agtermctl call and stderr."""
+        replies = iter(results)
+
+        def ctl(*args: str) -> subprocess.CompletedProcess[str]:
+            return next(replies) if args[:3] == ("session", "overlay", "result") else done()
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(webrev, "agtermctl", side_effect=ctl) as m, \
+                mock.patch.object(webrev.time, "sleep"), mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            got = webrev.wait_outcome("P", "S", "", on_send)
+        self.assertEqual(out.getvalue(), "")
+        return got, [c.args for c in m.call_args_list], err.getvalue()
+
+    def opened_pages(self, doc: Path, opts: ReviewOptions) -> list[dict]:
+        pages = []
+
+        def open_page(*args: str) -> subprocess.CompletedProcess[str]:
+            pages.append(doc_data(Path(args[args.index("--html") + 1]).read_text(encoding="utf-8")))
+            return done(0, json.dumps({"result": {"pageID": "P"}}))
+
+        with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                mock.patch.object(webrev, "agtermctl", side_effect=open_page), \
+                mock.patch.object(webrev, "wait_outcome", return_value=("submitted", "")) as w, \
+                mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.assertEqual(webrev.review(doc, opts), 0)
+        self.assertEqual(w.call_args.args[3:], (opts.on_send,))
+        return pages
+
+    def test_review_puts_live_flags_into_page_data(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            for name, body, render in (("a.md", "x\n", False), ("a.html", "<p>x</p>\n", True)):
+                doc = Path(d) / name
+                doc.write_text(body, encoding="utf-8")
+                opts = ReviewOptions(render=render, note_kinds=True, on_send="cat > sent")
+                pages = self.opened_pages(doc, opts)
+                self.assertEqual([(p["note_kinds"], p["send"]) for p in pages], [(True, True)], name)
+                pages = self.opened_pages(doc, ReviewOptions(render=render, note_kinds=True))
+                self.assertEqual([(p["note_kinds"], p["send"]) for p in pages], [(True, False)], name)
+
+    def test_plain_review_page_data_has_live_flags_off(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            for name, body, render in (("a.md", "x\n", False), ("a.html", "<p>x</p>\n", True)):
+                doc = Path(d) / name
+                doc.write_text(body, encoding="utf-8")
+                pages = self.opened_pages(doc, ReviewOptions(render=render))
+                self.assertEqual([(p["note_kinds"], p["send"]) for p in pages], [(False, False)], name)
+
+    def test_wait_outcome_pipes_each_new_send_to_on_send(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            results = [pending(), pending(1, "## a.md:1 ( )\none\n"), pending(1, "## a.md:1 ( )\none\n"),
+                       pending(3, "## a.md:1 ( )\nthree\n"), done(0, '{"outcome":"submitted","value":"## a.md:1 ( )\\nend\\n"}')]
+            # the hook's stdout must not reach webrev's own, which carries the annotations
+            got, _, err = self.wait(results, f"cat >> {log}; echo == >> {log}; echo noise; echo more >&2")
+            self.assertEqual(got, ("submitted", "## a.md:1 ( )\nend\n"))
+            self.assertEqual(log.read_text(), "## a.md:1 ( )\none\n==\n## a.md:1 ( )\nthree\n==\n")
+            self.assertEqual(err, "")
+
+    def test_wait_outcome_runs_on_send_once_for_an_unchanged_count(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            results = [pending(2, "x\n"), pending(2, "x\n"), pending(2, "x\n"), pending(), done(2, '{"outcome":"dismissed"}')]
+            got, calls, _ = self.wait(results, f"cat >> {log}")
+            self.assertEqual(got, ("dismissed", ""))
+            self.assertEqual(log.read_text(), "x\n")
+            # the hook adds no agtermctl call: blocked, five reads, idle
+            self.assertEqual(len(calls), 7)
+
+    def test_wait_outcome_keeps_waiting_when_on_send_fails(self) -> None:
+        results = [pending(1, "a\n"), pending(2, "b\n"), done(0, '{"outcome":"submitted","value":""}')]
+        got, _, err = self.wait(results, "cat > /dev/null; echo first >&2; echo why it failed >&2; exit 7")
+        self.assertEqual(got, ("submitted", ""))
+        self.assertEqual(err, "webrev: --on-send failed: exit 7: why it failed\n" * 2)
+
+    def test_wait_outcome_cuts_a_slow_on_send(self) -> None:
+        results = [pending(1, "a\n"), done(0, '{"outcome":"submitted","value":""}')]
+        with tempfile.TemporaryDirectory() as d:
+            cmd, pid, child = spawning_hook(Path(d))
+            with mock.patch.object(webrev, "ON_SEND_TIMEOUT", 0.5):
+                got, _, err = self.wait(results, cmd)
+            self.assertEqual(got, ("submitted", ""))
+            self.assertEqual(err, "webrev: --on-send failed: timed out after 0.5 s\n")
+            # the timeout takes what the hook started too
+            self.assertTrue(gone(int(pid.read_text())))
+            self.assertTrue(gone(int(child.read_text())))
+
+    def test_on_send_output_that_is_not_utf8_never_ends_the_wait(self) -> None:
+        results = [pending(1, "a\n"), done(0, '{"outcome":"submitted","value":""}')]
+        got, _, err = self.wait(results, "cat > /dev/null; printf 'bad \\377\\376 bytes\\n' >&2; exit 3")
+        self.assertEqual(got, ("submitted", ""))
+        self.assertEqual(err, "webrev: --on-send failed: exit 3: bad �� bytes\n")
+
+    def test_on_send_without_temp_files_never_ends_the_wait(self) -> None:
+        results = [pending(1, "a\n"), pending(2, "b\n"), done(0, '{"outcome":"submitted","value":""}')]
+        with mock.patch.object(webrev.tempfile, "TemporaryFile", side_effect=OSError(28, "No space left on device")):
+            got, _, err = self.wait(results, "true")
+        self.assertEqual(got, ("submitted", ""))
+        self.assertEqual(err, "webrev: --on-send failed: [Errno 28] No space left on device\n" * 2)
+
+    def test_an_interrupted_wait_kills_the_running_on_send(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            cmd, pid, child = spawning_hook(Path(d))
+            real_wait = subprocess.Popen.wait
+            calls = []
+
+            def wait(proc: subprocess.Popen, timeout: float | None = None) -> int:
+                calls.append(timeout)
+                if len(calls) == 1:
+                    # the waiter is stopped (Ctrl-C, or SIGTERM's exit) while the hook runs
+                    pids_written(pid, child)
+                    raise KeyboardInterrupt
+                return real_wait(proc, timeout)
+
+            with mock.patch.object(subprocess.Popen, "wait", wait), self.assertRaises(KeyboardInterrupt):
+                webrev.run_on_send(cmd, "a\n")
+            self.assertTrue(gone(int(pid.read_text())))
+            self.assertTrue(gone(int(child.read_text())))
+
+    def test_wait_outcome_without_on_send_ignores_sends(self) -> None:
+        with mock.patch("subprocess.Popen") as p:
+            got, calls, _ = self.wait([pending(1, "a\n"), done(0, '{"outcome":"submitted","value":""}')], None)
+        self.assertEqual(got, ("submitted", ""))
+        p.assert_not_called()
+        self.assertEqual(len(calls), 4)
+
+    def test_pending_with_sends_still_exits_as_webrev_pending(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(webrev, "agtermctl", return_value=pending(2, "## a.md:1 ( )\nx\n")), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(webrev.result("P"), 1)
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", "webrev: pending\n"))
+
+    def test_main_refuses_fit_with_on_send(self) -> None:
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "draft.txt", "--fit", "--on-send", "true"]), \
+                mock.patch("sys.stderr", err), mock.patch.object(webrev, "review") as m:
+            self.assertEqual(webrev.main(), 1)
+        m.assert_not_called()
+        self.assertIn("--on-send", err.getvalue())
+
+    def test_main_live_flags(self) -> None:
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.md", "--note-kinds", "--on-send", "flush run"]), \
+                mock.patch.object(webrev, "review", return_value=0) as m:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args[1], ReviewOptions(note_kinds=True, on_send="flush run"))
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "draft.txt", "--fit", "--note-kinds"]), \
+                mock.patch.object(webrev, "review", return_value=0) as m:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args[1], ReviewOptions(fit=True, note_kinds=True))
+
+    def test_build_page_inlines_notes_js(self) -> None:
+        rules = webrev.NOTES.read_text(encoding="utf-8")
+        page = webrev.build_page(PageData("a.md", "markdown", "x", "n1"))
+        self.assertEqual(page.count(rules), 1)
+        # it runs ahead of shared.js, which calls it
+        self.assertLess(page.index(rules), page.index(webrev.SHARED.read_text(encoding="utf-8")))
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.html").write_text("<p>x</p>\n", encoding="utf-8")
+            webrev.render_html(Path(d) / "a.html", Path(d) / "out.html")
+            self.assertEqual((Path(d) / "out.html").read_text(encoding="utf-8").count(rules), 1)
 
 
 if __name__ == "__main__":

@@ -75,6 +75,7 @@ html, body { overflow: hidden; }
   <button type="button" id="file-btn">File note<span class="key">f</span></button>
   <button type="button" id="float-btn">Hide notes<span class="key">s</span></button>
   <button type="button" id="cancel-btn">Cancel<span class="key">esc</span></button>
+  <button type="button" id="send-btn" hidden disabled>Send<span class="key">⇧⌘↵</span></button>
   <button type="button" id="submit-btn" class="primary" disabled>Submit<span class="key">⌘↵</span></button>
 </header>
 <div id="toc" hidden><div class="toc-panel"><input class="toc-q" type="text" placeholder="search headings" autocomplete="off" spellcheck="false"><div class="toc-list"></div></div></div>
@@ -94,6 +95,7 @@ html, body { overflow: hidden; }
 <script type="application/json" id="doc-data">__WEBREV_DATA__</script>
 <script>
 (() => {
+/*__WEBREV_NOTES__*/
 /*__WEBREV_SHARED__*/
 
   const frame = document.getElementById('frame');
@@ -587,18 +589,18 @@ html, body { overflow: hidden; }
     if (!notes.has(key)) { dropEmpty(key); return; }
     const n = document.createElement('div');
     n.className = 'note';
-    n.innerHTML = '<span class="text"></span>';
-    n.querySelector('.text').textContent = notes.get(key);
+    fillNote(n, key);
     n.addEventListener('click', (ev) => { ev.stopPropagation(); openEditor(key); });
     mine.appendChild(n);
   };
 
   const noteTarget = (key) => ({
-    value: () => notes.get(key) || '',
+    value: () => noteText(key),
+    kind: data.note_kinds ? () => (notes.has(key) ? notes.get(key).kind : 'comment') : null,
     saved: () => notes.has(key),
     counted: () => notes.has(key),
     place: (ed) => slotOf(key).querySelector('.mine').replaceChildren(ed) || ed,
-    store: (v) => { if (v.trim()) notes.set(key, v); else notes.delete(key); save(); updateCount(); },
+    store: (v, kind) => storeNote(key, v, kind),
     done: () => renderNote(key),
   });
 
@@ -671,6 +673,7 @@ html, body { overflow: hidden; }
     if (ev.target.getBoundingClientRect().bottom < floatEl.getBoundingClientRect().top) showAt(ev.target, 'nearest');
   });
   submitBtn.addEventListener('click', () => { disarmSubmit(); submit(); });
+  sendBtn.addEventListener('click', sendNotes);
   cancelBtn.addEventListener('click', cancel);
 
   const goEl = (el) => { dom.scrollIntoView(el, {block: 'start', behavior: 'instant'}); setCur(el, false); };
@@ -695,12 +698,12 @@ html, body { overflow: hidden; }
   const lineKeys = () => noteKeys().filter((k) => k !== 'file');
   const openNotes = () => {
     const items = [];
-    if (notes.has('file')) items.push({label: 'file', text: notes.get('file').split('\n')[0], level: 1, go: () => goKey('file')});
+    if (notes.has('file')) items.push({label: 'file', text: noteText('file').split('\n')[0], level: 1, go: () => goKey('file')});
     const line = curLine();
     let home = 0;
     for (const k of lineKeys()) {
       if (line !== null && lsOf(k) <= line) home = items.length;
-      items.push({label: lsOf(k), text: notes.get(k).split('\n')[0], level: 1, go: () => goKey(k)});
+      items.push({label: lsOf(k), text: noteText(k).split('\n')[0], level: 1, go: () => goKey(k)});
     }
     openPick(items, home, 'search notes');
   };
@@ -835,9 +838,7 @@ html, body { overflow: hidden; }
     renderCards();
     document.getElementById('inbox-btn').hidden = !agentNotes.length;
     updateAgentCount();
-    try {
-      for (const [k, v] of JSON.parse(localStorage.getItem(storeKey) || '[]')) if (k === 'file' || keyEls.has(k)) notes.set(k, v);
-    } catch (e) { /* storage is optional */ }
+    restoreNotes((k) => k === 'file' || keyEls.has(k));
     for (const k of notes.keys()) renderNote(k);
     updateCount();
     if (notes.size || answers.size) resendDraft();
@@ -848,6 +849,7 @@ html, body { overflow: hidden; }
     dom.fonts(doc).ready.then(schedule);
     schedule();
     submitBtn.disabled = false;
+    sendBtn.disabled = false;
   }, {once: true});
   frame.srcdoc = data.stamped;
 })();

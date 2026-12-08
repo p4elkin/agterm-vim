@@ -82,6 +82,39 @@ wrong flag name
 A paragraph, heading, list item or table row reports its source line range; a line in a code block
 reports itself. Paths are relative to the cwd the script ran in, absolute outside it.
 
+With `--note-kinds` (see Live review flags) each record's first body line is a marker with the note's id and kind:
+
+```
+## docs/plan.md:12-15 ( )
+<!-- webrev N3 ask -->
+why not cache this?
+```
+
+`ask` means the user wants an answer; `comment` (the default) is to take into account. A reader that does not
+know the marker keeps it as a line of the comment.
+
+## Live review flags
+
+These turn the page into a live review that a caller such as agterm-agents' `agterm-review-live` keeps open while
+it talks to the user elsewhere. A plain `review` never needs them.
+
+- `--note-kinds`: every note the user writes gets an id, `N1`, `N2`, ..., and a kind, Comment (the default) or
+  Ask, picked in the note's editor; a saved Ask note shows an "Ask" tag. An id is never reused, not after a
+  delete and not after a reload, and a note added above another never renumbers it. Agent cards keep `A1`,
+  `A2`, .... The records carry the marker above; the `--notes` JSON gives each entry of `notes` an `id` and a
+  `kind`.
+- `--on-send CMD`: the page shows **Send** (`⇧⌘↵`) beside Submit. Send hands agterm the notes so far, the same text
+  Submit would send, and the page stays open; it needs no answered cards, and an unchanged snapshot is "Nothing new".
+  While it waits, the script runs `/bin/sh -c CMD` with that whole snapshot on stdin each time the page's send count
+  grows (sends made between two polls, or while CMD is still running, are one run with the latest snapshot), with a
+  60-second timeout. CMD's output is dropped; a failure is one `webrev: --on-send failed: ...` line on stderr, and the
+  review goes on. Submit still ends the review and prints every note as usual, sent or not; a close without Submit
+  still exits 3 with them. A Send pressed while one is on its way goes right after it with the notes as they are then.
+  Send needs an agterm with `session overlay send`. On any other, or on a page that cannot send from where it is
+  shown, Send still shows until its first press is refused; the page then hides Send, says "This agterm cannot send;
+  Submit still sends everything", and Submit works as before. Any other failure shows its error and keeps Send.
+- `--fit` refuses `--on-send`.
+
 ## Rendered HTML review
 
 `--render` reviews an `.html` or `.htm` file as it looks: a mockup, a generated report. Without it an HTML file
