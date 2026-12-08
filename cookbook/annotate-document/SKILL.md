@@ -113,7 +113,34 @@ it talks to the user elsewhere. A plain `review` never needs them.
   Send needs an agterm with `session overlay send`. On any other, or on a page that cannot send from where it is
   shown, Send still shows until its first press is refused; the page then hides Send, says "This agterm cannot send;
   Submit still sends everything", and Submit works as before. Any other failure shows its error and keeps Send.
-- `--fit` refuses `--on-send`.
+- `--inbox CMD`: the page gets a room panel fed by CMD. While the page is open the script runs `/bin/sh -c CMD` at
+  once and then every 2 seconds, with empty stdin, `WEBREV_INBOX_AFTER` in its environment and a 10-second timeout.
+  Each line CMD prints is one message, a JSON object pushed to the page as printed (`session overlay push --page`),
+  in order:
+
+  ```json
+  {"text": "re-checked: the cache stays", "id": "msg-41", "from": "claude", "at": "2026-12-08T10:00:00Z", "note": "N3"}
+  ```
+
+  `text` and `id` are required, and `text` shows as markdown. `id` is the cursor: once a message is pushed,
+  `WEBREV_INBOX_AFTER` holds its id (a string, or an integer as its digits) for the next run, so CMD prints only
+  what follows it; it is empty for the first run. A line without a usable id (none, empty, or holding a NUL) is
+  dropped and the cursor stays; a line without non-empty `text` is dropped and the cursor moves past its id. `from`
+  and `at` show above the text. `note` names one of the user's notes, `N3`: the message then shows in a box under
+  that note too, while the note is on the page; a message naming no note, or one deleted, shows only in the panel.
+  A run that exits non-zero or times out pushes nothing. A failed push ends the run, and the next run asks again from
+  the cursor, so no message is lost and none that went is asked for again. A line that is not a JSON object is
+  dropped, and so is one using `NaN` or `Infinity`, which the page cannot read. A line over 64 KiB measured
+  JSON-escaped (a quote, backslash or slash 2 bytes, a control character 6, any other character its UTF-8 bytes) is
+  never pushed: it is skipped and the cursor moves past its id. An agterm or `agtermctl` without
+  `session overlay push` stops the inbox for the page. A page that ends while a run is pushing stops it quietly. Each
+  distinct problem is one `webrev: --inbox ...` line on stderr; CMD's own stderr is read only for that line.
+  The page pulls every 2 seconds. The Room button (`r`) appears with the first message and counts the unread ones;
+  `r`, `Esc` or Close hides the panel again. Raw HTML and images in a message are not rendered, and a long message
+  shows six lines and "more". A page that reloads (a theme change) gets the messages back. On an agterm without
+  `session overlay pull`, or after three failed pulls in a row, the page stops pulling and the rest of the review
+  works as before.
+- `--fit` refuses `--on-send` and `--inbox`.
 
 ## Rendered HTML review
 
@@ -266,6 +293,8 @@ a habitual extra press after saving cannot send the review; the Submit button se
 an editor or list cancels the review, the same as the Cancel button: with notes it asks for a second `Esc`
 or click within 3 seconds before discarding them. `q` submits at once, like the Submit button, and `Q`
 cancels the same way `Esc` does. Changing the theme reloads the review. Submit first to keep your notes.
+With `--inbox`, `r` (or the Room button, once the first message came) opens and closes the room panel, and `Esc`
+closes it before it cancels anything; "re N3" on a message jumps to that note.
 
 With agent notes, a click on a card outside its choices (or `Enter` on its focused text) opens the same editor
 as a note (Save, Cancel, Delete, `⌘↵` saves, `Esc` cancels) for a reply or the user's own answer, and a saved

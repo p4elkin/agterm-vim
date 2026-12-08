@@ -183,6 +183,37 @@ tr.slot > td { border: 0 !important; padding: 0 !important; }
 .agent-note .note, .agent-note .editor { margin: 8px 0 0; }
 .agent-note .editor { border-color: var(--kind); }
 .agent-note .an-reply { font-size: inherit; background: color-mix(in srgb, var(--fg) 7%, transparent); border-left: 3px solid var(--warn); border-radius: 0 4px 4px 0; }
+/* --inbox: the room panel beside the page, and the answer boxes under the notes the room answered */
+#room {
+  position: fixed; top: 33px; right: 0; bottom: 0; z-index: 15; width: min(420px, 45vw); display: flex; flex-direction: column;
+  font-size: 13px; background: var(--surface); border-left: 1px solid var(--hairline); box-shadow: -4px 0 14px rgba(0, 0, 0, 0.18);
+}
+#room[hidden] { display: none; }
+.room-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 12px; font-weight: 600; border-bottom: 1px solid var(--hairline); }
+.room-head .room-close { margin-left: auto; height: 22px; padding: 0 9px; font-size: 12px; font-weight: 400; line-height: 22px; border: 0; }
+.room-list { flex: 1; overflow-y: auto; padding: 8px 12px; }
+.room-msg { margin: 0 0 10px; padding: 6px 10px; border-radius: 4px; background: var(--page); border-left: 3px solid var(--accent); }
+.room-meta { font-size: 12px; color: var(--muted); }
+.room-meta:empty { display: none; }
+.room-re { height: auto; margin-left: 6px; padding: 0 4px; font-size: 11px; line-height: 1.4; color: var(--accent); background: none; border: 1px solid; border-radius: 3px; }
+.room-text { overflow-wrap: anywhere; }
+.room-text.plain { white-space: pre-wrap; }
+/* #doc too, whose own block margins would win inside an answer box */
+:is(.room-text, #doc .room-text) :is(p, ul, ol, pre, blockquote, table) { margin: 0.4em 0; }
+:is(.room-text, #doc .room-text) > :first-child { margin-top: 0; }
+:is(.room-text, #doc .room-text) > :last-child { margin-bottom: 0; }
+.room-text pre { white-space: pre-wrap; }
+.room-text code { font-size: 0.92em; color: var(--code); }
+.room-text a { color: var(--link); }
+/* a long message shows six lines until "more" */
+:is(.room-msg, .room-answer).long:not(.open) .room-text { max-height: 9.6em; overflow: hidden; }
+.room-more { height: auto; padding: 0; font-size: 12px; line-height: 1.6; color: var(--link); background: none; border: 0; }
+.room-more:hover { background: none; text-decoration: underline; }
+.note .room-answer {
+  margin: 6px 0 0; padding: 4px 10px; font-size: 13px; line-height: 1.6; cursor: auto;
+  background: color-mix(in srgb, var(--fg) 7%, transparent); border-left: 3px solid var(--accent); border-radius: 0 4px 4px 0;
+}
+#room-btn.unread .n { color: var(--accent); font-weight: 700; }
 #toc { position: fixed; inset: 0; z-index: 20; }
 #toc[hidden] { display: none; }
 .toc-panel {
@@ -230,6 +261,7 @@ tr.slot > td { border: 0 !important; padding: 0 !important; }
 @media (max-width: 860px) { header:has(#inbox-btn:not([hidden])) :is(#notes-btn, #float-btn) { display: none; } }
 @media (max-width: 710px) { :is(#notes-btn, #float-btn) { display: none; } }
 @media (max-width: 860px) { header:has(#send-btn:not([hidden])) :is(#notes-btn, #float-btn) { display: none; } }
+@media (max-width: 860px) { header:has(#room-btn:not([hidden])) :is(#notes-btn, #float-btn) { display: none; } }
 @media (max-width: 740px) {
   [data-style="terminal"] header:has(#inbox-btn:not([hidden])) .key { display: none; }
   [data-style="terminal"] header:has(#inbox-btn:not([hidden])) button { padding: 0 0.75ch; }
@@ -270,6 +302,9 @@ tr.slot > td { border: 0 !important; padding: 0 !important; }
 [data-style="terminal"] .agent-note.k-question { font-size: 14px; }
 [data-style="terminal"] .an-at, [data-style="terminal"] .an-desc, [data-style="terminal"] .an-rec, [data-style="terminal"] .an-all { font-size: inherit; }
 [data-style="terminal"] .ask-tag, [data-style="terminal"] .editor .row .kinds { font-size: inherit; }
+[data-style="terminal"] #room { top: 0; bottom: 22px; font-size: inherit; background: var(--page); border-left-color: var(--faint); }
+[data-style="terminal"] :is(.room-meta, .room-re, .room-more, .room-head .room-close, .note .room-answer) { font-size: inherit; }
+[data-style="terminal"] .note .room-answer { color: var(--fg); border-left-width: 2px; }
 [data-style="terminal"] .editor { padding: 0; overflow: hidden; background: var(--page); border-radius: 10px !important; }
 [data-style="terminal"] .editor textarea { min-height: 5.28em; padding: 0.66em 1ch; background: transparent; border: 0; }
 [data-style="terminal"] .editor .row { margin: 0; gap: 1ch; padding: 0; background: color-mix(in srgb, var(--fg) 7%, var(--page)); }

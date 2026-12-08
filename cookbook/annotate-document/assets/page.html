@@ -11,6 +11,7 @@
   <span class="path" id="path"></span>
   <span id="error"></span>
   <span class="spacer"></span>
+  <button type="button" id="room-btn" hidden>Room <span class="n">0</span><span class="key">r</span></button>
   <button type="button" id="inbox-btn" hidden>Inbox <span class="n">0</span><span class="key">i</span></button>
   <button type="button" id="count">Notes <span class="n">0</span><span class="key">m</span></button>
   <button type="button" id="notes-btn">Hide notes<span class="key">s</span></button>
@@ -21,6 +22,7 @@
   <button type="button" id="submit-btn" class="primary">Submit<span class="key">⌘↵</span></button>
 </header>
 <div id="toc" hidden><div class="toc-panel"><input class="toc-q" type="text" placeholder="search headings" autocomplete="off" spellcheck="false"><div class="toc-list"></div></div></div>
+<aside id="room" hidden><div class="room-head">Room<button type="button" class="room-close">Close<span class="key">r</span></button></div><div class="room-list"></div></aside>
 <div id="sheet">
   <div id="bands"></div>
   <div id="doc">
@@ -263,6 +265,7 @@
   };
 
   const noteTarget = (key) => ({
+    key,
     value: () => noteText(key),
     kind: data.note_kinds ? () => (notes.has(key) ? notes.get(key).kind : 'comment') : null,
     saved: () => notes.has(key),
@@ -373,6 +376,7 @@
     const note = document.querySelector('[data-note="file"]');
     if (note && slotCards()) note.scrollIntoView({block: 'nearest'}); else window.scrollTo(0, 0);
   };
+  const showNoteKey = (key) => { if (key === 'file') goFileNote(); else if (findBlock(key)) goNote(findBlock(key)); };
 
   // the terminal look moves the header to the bottom, so the visible page starts at the viewport top
   const topEdge = () => (data.style === 'terminal' ? 0 : document.querySelector('header').getBoundingClientRect().bottom + 1);
@@ -483,6 +487,9 @@
     if (ev.key === 'u') { ev.preventDefault(); nextOpen(); }
     if (ev.key === 'n') { ev.preventDefault(); stepNote(1); }
     if (ev.key === 'p') { ev.preventDefault(); stepNote(-1); }
+    if (ev.key === 'r') { ev.preventDefault(); toggleRoom(); }
+    // esc closes the room panel first
+    if (ev.key === 'Escape' && roomShown()) { ev.preventDefault(); toggleRoom(false); return; }
     // a held esc auto-repeats, which would arm and confirm the discard in one press
     if (ev.key === 'Escape' || ev.key === 'Q') { ev.preventDefault(); if (!ev.repeat) cancel(); }
     if (ev.key === 'q') { ev.preventDefault(); if (!ev.repeat) { disarmSubmit(); submit(); } }
@@ -496,6 +503,7 @@
   for (const k of notes.keys()) renderNote(k);
   updateCount();
   if (notes.size || answers.size) resendDraft();
+  startRoom();
   layout();
   if (document.fonts) document.fonts.ready.then(layout);
 })();

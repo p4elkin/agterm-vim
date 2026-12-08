@@ -1,4 +1,4 @@
-// the page's decisions about notes and Send, with no DOM, storage or timers: inlined ahead of shared.js in
+// the page's decisions about notes, Send and the room panel, with no DOM, storage or timers: inlined ahead of shared.js in
 // page.html and render.html, and loaded on its own by test_notes.mjs. One var, so it is a property of a vm context
 // and clashes with nothing the page scripts declare
 var noteRules = (() => {
@@ -109,6 +109,60 @@ var noteRules = (() => {
     return {action: 'failed', message: 'send failed: ' + (reply.status ? 'HTTP ' + reply.status : reply.error || 'no answer')};
   };
 
+  // the room panel (--inbox): the page pulls its inbox every 2 s with the last seq it has
+  const PULL_EVERY = 2000;
+  const PULL_FAILURES = 3;
+  // a bridge error that means this agterm cannot pull for this page: an app that predates the command, a bridge that
+  // does not let a page pull, a page with no inbox, a presenting Mac too old for it, or a page shown for another Mac
+  const CANNOT_PULL_ERRORS = [
+    /^invalid request:[\s\S]*session\.overlay\.pull/,
+    /^unknown command session\.overlay\.pull\b/,
+    /^session\.overlay\.pull cannot be sent from a page/,
+    /^session\.overlay\.pull: this page has no bridge/,
+    /too old for it$/,
+    /^pull on the Mac that opened the page$/,
+  ];
+  const cannotPull = (error) => CANNOT_PULL_ERRORS.some((re) => re.test(String(error || '')));
+  const pullStart = () => ({after: 0, failures: 0, shown: false, stopped: false});
+  // reply: {ok: true, inbox: {messages, last, newest}}, {bridge: true, error} for a refused bridge request, {status} for
+  // a page server's answer, or {error} for a request that never got one. Answers {state, messages, next}: the messages
+  // above the cursor, and the delay before the next pull in ms, null when pulling is over. A refusal ends it at once;
+  // any other failure, a 404 included (a headless token is unbound for the first moments, an old page server has no
+  // pull route), is tried again, three in a row ending it. The panel shows once a pull carried a message
+  const pullStep = (state, reply) => {
+    if (reply.ok) {
+      const inbox = reply.inbox;
+      const messages = inbox.messages.filter((m) => m.seq > state.after);
+      const after = Math.max(state.after, inbox.last);
+      const more = inbox.last < inbox.newest && messages.length > 0;
+      return {state: {after, failures: 0, shown: state.shown || messages.length > 0, stopped: false}, messages,
+        next: more ? 0 : PULL_EVERY};
+    }
+    const failures = state.failures + 1;
+    if ((reply.bridge && cannotPull(reply.error)) || failures >= PULL_FAILURES) {
+      return {state: {...state, failures, stopped: true}, messages: [], next: null};
+    }
+    return {state: {...state, failures}, messages: [], next: PULL_EVERY};
+  };
+
+  // a pushed value is webrev's message schema: a JSON object with text and id, and optional from, at and note
+  const readMessage = (value) => {
+    try {
+      const m = JSON.parse(value);
+      return m && typeof m === 'object' && !Array.isArray(m) ? m : null;
+    } catch (e) {
+      return null;
+    }
+  };
+  // where one message shows: under the note it names when that note is on the page, and in the panel either way
+  const placeMessage = (message, noteIds) => {
+    if (!message || typeof message !== 'object' || typeof message.text !== 'string' || !message.text.trim()) return 'drop';
+    const id = typeof message.note === 'string' ? message.note.toUpperCase() : '';
+    return id && noteIds.includes(id) ? 'box and panel' : 'panel only';
+  };
+  // a message this long shows its first six lines and a "more" toggle
+  const longMessage = (text) => text.split('\n').length > 6 || text.length > 600;
+
   return {nextNoteId, newNote, editNote, noteValue, restoreNotes, markerLine, snapshot, submitBlocked, sendDecision, editorHint,
-    sendPress, sendSettled, afterSendReply};
+    sendPress, sendSettled, afterSendReply, pullStart, pullStep, readMessage, placeMessage, longMessage};
 })();

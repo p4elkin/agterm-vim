@@ -260,24 +260,131 @@ test('a failed send keeps the last sent snapshot and drops the queued press', ()
   assert.equal(rules.sendSettled(s, {action: 'refused'}, 'newer').act, 'refused');
 });
 
+// the room panel: pullStep is the pull loop's next state, placeMessage where one pushed message shows
+const pullStart = () => rules.pullStart();
+const inbox = (messages, last, newest) => ({ok: true, inbox: {messages, last, newest}});
+const msg = (seq, value) => ({seq, value: typeof value === 'string' ? value : JSON.stringify(value)});
+
+test('a refused pull ends polling and never shows the panel', () => {
+  const refusals = [
+    // an app that predates the command cannot decode it, or one whose bridge does not let a page pull
+    'invalid request: Cannot initialize Command from invalid String value session.overlay.pull',
+    'unknown command session.overlay.pull',
+    'session.overlay.pull cannot be sent from a page',
+    'session.overlay.pull: this page has no bridge to read it',
+    'session.overlay.pull cannot be forwarded: the presenting Mac is too old for it',
+    'pull on the Mac that opened the page',
+  ];
+  for (const error of refusals) {
+    const step = rules.pullStep(pullStart(), {bridge: true, error});
+    assert.equal(step.next, null, error);
+    assert.equal(step.state.shown, false, error);
+    assert.equal(step.state.stopped, true, error);
+  }
+  // a refusal after messages arrived stops the pulling but keeps what is shown
+  const shown = rules.pullStep(pullStart(), inbox([msg(1, {text: 'hi'})], 1, 1)).state;
+  const step = rules.pullStep(shown, {bridge: true, error: 'unknown command session.overlay.pull'});
+  assert.deepEqual([step.next, step.state.shown], [null, true]);
+});
+
+test('three failed pulls in a row end polling', () => {
+  let s = pullStart();
+  for (const reply of [{status: 500}, {error: 'Load failed'}]) {
+    const step = rules.pullStep(s, reply);
+    assert.equal(step.next, 2000, JSON.stringify(reply));
+    s = step.state;
+  }
+  // a bridge error that may pass counts as a failure, as on Send
+  const third = rules.pullStep(s, {bridge: true, error: 'session.overlay.pull cannot be forwarded: the presenting Mac left'});
+  assert.equal(third.next, null);
+  assert.equal(third.state.stopped, true);
+  // a success between failures starts the count again
+  s = rules.pullStep(rules.pullStep(pullStart(), {status: 500}).state, {status: 500}).state;
+  s = rules.pullStep(s, inbox([], 0, 0)).state;
+  assert.equal(rules.pullStep(rules.pullStep(s, {status: 500}).state, {status: 500}).next, 2000);
+});
+
+test('a 404 before the first success is retried', () => {
+  // a headless token is unbound for the first moments after the page opens
+  const step = rules.pullStep(pullStart(), {status: 404});
+  assert.deepEqual([step.next, step.state.shown, step.state.stopped], [2000, false, false]);
+  // an old page server has no pull route and answers 404 for good: it counts toward the three
+  const third = rules.pullStep(rules.pullStep(step.state, {status: 404}).state, {status: 404});
+  assert.equal(third.next, null);
+});
+
+test('the panel shows after the first successful pull', () => {
+  // a pull that carries nothing shows nothing: a page that never got a message never shows a panel
+  const empty = rules.pullStep(pullStart(), inbox([], 0, 0));
+  assert.deepEqual([empty.next, empty.state.shown, empty.messages.length], [2000, false, 0]);
+  const step = rules.pullStep(empty.state, inbox([msg(1, {text: 'first'}), msg(2, {text: 'second'})], 2, 2));
+  assert.equal(step.state.shown, true);
+  assert.equal(step.state.after, 2);
+  assert.deepEqual(step.messages.map((m) => m.seq), [1, 2]);
+  // the next pull asks after the last seq, and an answer repeating an older seq adds nothing
+  const again = rules.pullStep(step.state, inbox([msg(2, {text: 'second'}), msg(3, {text: 'third'})], 3, 3));
+  assert.deepEqual(again.messages.map((m) => m.seq), [3]);
+  assert.equal(again.state.after, 3);
+});
+
+test('a pull answer below newest pulls again at once', () => {
+  const step = rules.pullStep(pullStart(), inbox([msg(1, {text: 'a'})], 1, 9));
+  assert.equal(step.next, 0);
+  assert.equal(step.state.after, 1);
+  assert.equal(rules.pullStep(step.state, inbox([msg(9, {text: 'b'})], 9, 9)).next, 2000);
+});
+
+test('a message naming an existing note goes to its box and the panel', () => {
+  const ids = ['N1', 'N3'];
+  assert.equal(rules.placeMessage({text: 'because', note: 'N3', from: 'claude'}, ids), 'box and panel');
+  // the feed names the id as the reply wrote it
+  assert.equal(rules.placeMessage({text: 'because', note: 'n3'}, ids), 'box and panel');
+});
+
+test('a message naming a gone note goes to the panel only', () => {
+  assert.equal(rules.placeMessage({text: 'about that', note: 'N2'}, ['N1', 'N3']), 'panel only');
+  assert.equal(rules.placeMessage({text: 'a general answer'}, ['N1']), 'panel only');
+  assert.equal(rules.placeMessage({text: 'x', note: 7}, ['N1']), 'panel only');
+});
+
+test('a message without text is dropped', () => {
+  for (const m of [{}, {text: ''}, {text: '   '}, {text: 3}, {note: 'N1'}, null, 'text', ['text']]) {
+    assert.equal(rules.placeMessage(m, ['N1']), 'drop', JSON.stringify(m));
+  }
+});
+
+test('a pushed value is read as a message only when it is a JSON object', () => {
+  assert.deepEqual({...rules.readMessage('{"text":"hi","note":"N1"}')}, {text: 'hi', note: 'N1'});
+  for (const v of ['not json', '[1]', '"text"', '', null]) assert.equal(rules.readMessage(v), null, String(v));
+});
+
+test('a long message is clipped to six lines', () => {
+  assert.equal(rules.longMessage('one\ntwo\nthree'), false);
+  assert.equal(rules.longMessage(Array(7).fill('line').join('\n')), true);
+  assert.equal(rules.longMessage('x'.repeat(2000)), true);
+});
+
 // shared.js on a stub page: enough DOM for the note store, the draft and Send, which these tests drive
 const sharedSource = readFileSync(new URL('./assets/shared.js', import.meta.url), 'utf8');
+const markdownSource = readFileSync(new URL('./assets/markdown-it-14.1.0.min.js', import.meta.url), 'utf8');
 // storage is a Map the test may share between two loads, which is a reload of the same page
-const loadPage = ({agentNotes = [], noteKinds = false, storage = new Map()} = {}) => {
+const loadPage = ({agentNotes = [], noteKinds = false, storage = new Map(), inbox = false, markdown = false} = {}) => {
   const els = new Map();
   // an element's querySelector answers the same child for the same selector, so a test can read what the page set
   const el = () => {
     const kids = new Map();
     const e = {innerHTML: '', textContent: '', value: '', hidden: false, disabled: false, dataset: {}, style: {setProperty() {}},
       classList: {toggle() {}, add() {}, remove() {}, contains: () => false}, addEventListener() {}, prepend() {},
-      append() {}, appendChild() {}, focus() {}, remove() {}, scrollIntoView() {}};
+      append() {}, focus() {}, remove() {}, scrollIntoView() {}, children: []};
+    e.appendChild = (c) => { e.children.push(c); return c; };
     e.querySelector = (sel) => { if (!kids.has(sel)) kids.set(sel, el()); return kids.get(sel); };
     return e;
   };
   const byId = (id) => { if (!els.has(id)) els.set(id, el()); return els.get(id); };
   const created = [];
   const make = () => { const e = el(); created.push(e); return e; };
-  const data = {path: 'docs/x.md', nonce: 'n', style: 'terminal', agent_notes: agentNotes, note_kinds: noteKinds, send: true};
+  const data = {path: 'docs/x.md', nonce: 'n', style: 'terminal', agent_notes: agentNotes, note_kinds: noteKinds, send: true,
+    inbox};
   const timers = [];
   const requests = [];
   const replies = [];
@@ -293,23 +400,30 @@ const loadPage = ({agentNotes = [], noteKinds = false, storage = new Map()} = {}
     clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
     // the bridge: each request waits for the test to answer it, in order
     agterm: {request: (cmd, {args} = {}) => new Promise((resolve, reject) => {
-      requests.push({cmd, value: args && args.value});
+      requests.push({cmd, value: args && args.value, args});
       replies.push({resolve, reject});
     })},
   };
-  vm.runInNewContext(source + '\n(() => {\n' + sharedSource + `
+  // the real markdown-it, as page.html and render.html inline it ahead of notes.js
+  vm.runInNewContext((markdown ? markdownSource + '\n' : '') + source + '\n(() => {\n' + sharedSource + `
     function noteKeys() { return Array.from(notes.keys()).sort(); }
     function relayout() {}
     function reveal() {}
     function revealEditor() {}
     function fitArea() {}
     var NOTE_PLACEHOLDER = 'note';
+    var renderedNotes = [];
+    function renderNote(key) { renderedNotes.push(key); }
+    function showNoteKey() {}
     page = {storeNote, sendNotes, submit, answers, notes, sendBtn, sendAvailable, result, output, cardOf, openTarget,
-      restoreNotes, el: () => document.createElement('div')};
+      restoreNotes, el: () => document.createElement('div'), startRoom, fillNote, renderedNotes};
   })()`, ctx);
   const settle = () => new Promise((r) => setImmediate(r));
   return {page: ctx.page, requests, timers, settle, el: byId, storage, created,
-    answer: async (i, error) => { if (error) replies[i].reject(new Error(error)); else replies[i].resolve({}); await settle(); }};
+    answer: async (i, error, value = {}) => {
+      if (error) replies[i].reject(new Error(error)); else replies[i].resolve(value);
+      await settle();
+    }};
 };
 
 test('Send posts the pending draft at once, so a close right after it hands back the sent note', async () => {
@@ -413,4 +527,66 @@ test('an editor open when Send is refused stops offering save and send', async (
   await answer(requests.findIndex((r) => r.cmd === 'session.overlay.send'), 'unknown command session.overlay.send');
   assert.equal(page.sendAvailable(), false);
   assert.equal(hint(), '⌘↵ save · esc cancel');
+});
+
+const pulls = (requests) => requests.map((r, i) => [r, i]).filter(([r]) => r.cmd === 'session.overlay.pull');
+const pageInbox = (messages, last = messages.length ? messages[messages.length - 1][0] : 0, newest = last) =>
+  ({id: 'x', pageInbox: {messages: messages.map(([seq, m]) => ({seq, value: JSON.stringify(m)})), last, newest}});
+
+test('a page without --inbox never pulls', async () => {
+  const {page, requests, settle} = loadPage();
+  page.startRoom();
+  await settle();
+  assert.equal(pulls(requests).length, 0);
+});
+
+test('the page pulls with its cursor as a string and lists what came', async () => {
+  const {page, requests, answer, timers, el} = loadPage({inbox: true, noteKinds: true});
+  page.storeNote('1-1', 'why?', 'ask');
+  page.startRoom();
+  page.startRoom();
+  assert.equal(pulls(requests).length, 1);
+  const [first, i] = pulls(requests)[0];
+  // the bridge decodes after as a string; a number fails
+  assert.deepEqual({...first.args}, {after: '0'});
+  assert.equal(el('room-btn').hidden, true);
+  await answer(i, null, pageInbox([[1, {text: 'because', note: 'N1', from: 'claude'}], [2, {text: 'and also'}], [3, {note: 'N1'}]]));
+  assert.equal(el('room-btn').hidden, false);
+  assert.equal(el('room-btn').querySelector('.n').textContent, 2);
+  // the message dropped for having no text is in neither place
+  assert.equal(el('room').querySelector('.room-list').children.length, 2);
+  // the note N1 is drawn again with its answer box
+  assert.deepEqual(Array.from(page.renderedNotes), ['1-1']);
+  const box = page.el();
+  page.fillNote(box, '1-1');
+  const answers = box.children.filter((c) => c.className === 'room-answer');
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].querySelector('.room-text').textContent, 'because');
+  // the next pull asks after the last seq, two seconds on
+  const next = timers.filter((t) => t.fn && t.ms === 2000);
+  assert.equal(next.length, 1);
+  next[0].fn();
+  assert.deepEqual({...pulls(requests)[1][0].args}, {after: '3'});
+});
+
+test('a refused pull shows no panel and stops pulling', async () => {
+  const {page, requests, answer, timers, el} = loadPage({inbox: true});
+  page.startRoom();
+  await answer(pulls(requests)[0][1], 'unknown command session.overlay.pull');
+  assert.equal(el('room-btn').hidden, true);
+  assert.equal(timers.filter((t) => t.fn && t.ms === 2000).length, 0);
+});
+
+test('a room message renders as markdown with no live markup and no image', async () => {
+  const {page, requests, answer, el} = loadPage({inbox: true, markdown: true});
+  page.startRoom();
+  const text = 'see **this**\n\n<img src=x onerror="alert(1)">\n\n<script>alert(2)</script>\n\n![track](https://host/t.png)';
+  await answer(pulls(requests)[0][1], null, pageInbox([[1, {text, from: 'claude'}]]));
+  const item = el('room').querySelector('.room-list').children[0];
+  const html = item.querySelector('.room-text').innerHTML;
+  // markdown-it ran: the bold is markup, the rest is text
+  assert.match(html, /<strong>this<\/strong>/);
+  assert.match(html, /&lt;img src=x onerror=/);
+  assert.match(html, /&lt;script&gt;alert\(2\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<img|<script/i);
 });

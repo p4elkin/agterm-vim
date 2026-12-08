@@ -142,6 +142,9 @@ Read `patches/ghostty/README.md` before touching either; when the pin moves, `gi
 - **webrev live review** — `annotate-document`'s `--note-kinds` gives each note an id (`N1`, never reused) and a kind,
   Comment or Ask, as a `<!-- webrev N3 ask -->` first body line; `--on-send CMD` adds Send, which hands agterm the
   notes so far through `session overlay send` while the page stays open, and the waiter pipes each new send to CMD.
+  `--inbox CMD` runs CMD every 2 s and pushes each JSON line it prints to the page (`session overlay push`), keeping
+  the cursor in `WEBREV_INBOX_AFTER`; the page pulls them into a room panel (`r`) and shows a message naming a note
+  (`"note": "N3"`) in a box under it.
   The page's decisions live in `assets/notes.js` (`node --test test_notes.mjs`). Detail in the recipe's `SKILL.md`,
   Live review flags.
 - `tree` reports `appSessionRecency` beside `sessionRecency`: the sessions last visited in any open window,

@@ -7,8 +7,10 @@
 //   cardClicked(n)       a click anywhere in a card, before it opens the reply
 //   cardTargetShown(n)   the inbox is about to show a card
 //   fitArea(ta), noteKeys(), openToc(), openNotes()
+//   renderNote(key)      draw a note again, with its room answers
+//   showNoteKey(key)     jump to a note
 // call these from inside functions only: none is initialized while this code's top level runs.
-// noteRules (notes.js, inlined just above) holds the decisions about notes and Send.
+// noteRules (notes.js, inlined just above) holds the decisions about notes, Send and the room panel.
 const data = JSON.parse(document.getElementById('doc-data').textContent);
 // match agterm's sidebar with an opaque page surface; the terminal look keeps the terminal's own background
 (() => {
@@ -71,17 +73,19 @@ const restoreNotes = (keep) => {
     idStore.next = restored.store.next;
   } catch (e) { /* storage is optional */ }
 };
-// a note's text, and an "Ask" tag with --note-kinds
+// a note's text, an "Ask" tag with --note-kinds, and with --inbox the room's answers to it in boxes under it
 const fillNote = (el, key) => {
   const note = notes.get(key);
   el.innerHTML = '<span class="text"></span>';
   el.querySelector('.text').textContent = note.text;
-  if (!data.note_kinds || note.kind !== 'ask') return;
-  const tag = document.createElement('span');
-  tag.className = 'ask-tag';
-  tag.textContent = 'Ask';
-  // inside the text, so a box that shows one line per note keeps the tag on that line
-  el.querySelector('.text').prepend(tag);
+  if (data.note_kinds && note.kind === 'ask') {
+    const tag = document.createElement('span');
+    tag.className = 'ask-tag';
+    tag.textContent = 'Ask';
+    // inside the text, so a box that shows one line per note keeps the tag on that line
+    el.querySelector('.text').prepend(tag);
+  }
+  for (const m of roomAnswers(note.id)) el.appendChild(roomItem(m, true));
 };
 // The app keeps what was typed so far as the page's draft, so a close without Submit still hands it back. Declared
 // as functions: a save can run before the script reaches the result builders, which are read only when the timer fires.
@@ -128,6 +132,7 @@ const clearSaved = () => {
     localStorage.removeItem(storeKey + ':answers');
     localStorage.removeItem(idKey);
     localStorage.removeItem(storeKey + ':sent');
+    localStorage.removeItem(storeKey + ':read');
   } catch (e) { /* storage is optional */ }
 };
 
@@ -196,7 +201,7 @@ const openTarget = (target) => {
   const host = target.place(ed);
   const kind = () => { const k = ed.querySelector('input[name="webrev-kind"]:checked'); return k ? k.value : undefined; };
   const commit = () => { target.store(ta.value.replace(/\s+$/, ''), kind()); closeEditor(); };
-  editing = {agent: target.agent, host, ta, commit, counted: target.counted, done: target.done};
+  editing = {agent: target.agent, key: target.key, host, ta, commit, counted: target.counted, done: target.done};
   relayout();
   ed.addEventListener('click', (ev) => {
     ev.stopPropagation();
@@ -560,6 +565,144 @@ const postSnapshot = (value) => {
     showError(step.message);
   });
   attempt(0);
+};
+
+// the room panel (--inbox): the page pulls what webrev pushes, every 2 s with the last seq it has, lists each message in
+// a side panel the Room button (r) toggles, and shows one that names a note of the page ("re N3:") in a box under that
+// note too. noteRules.pullStep and placeMessage decide; each page calls startRoom() once its notes are in
+const roomBtn = document.getElementById('room-btn');
+const roomEl = document.getElementById('room');
+const roomList = roomEl.querySelector('.room-list');
+// the button shows once a pull brought a message, and the panel opens only from it
+roomBtn.hidden = true;
+roomEl.hidden = true;
+// {seq, message} in seq order, a dropped message left out
+const roomMessages = [];
+const readKey = storeKey + ':read';
+let roomRead = 0;
+let roomMd = null;
+let pullState = null;
+const noteIds = () => Array.from(notes.values(), (n) => n.id);
+const noteKeyOf = (id) => {
+  const want = String(id).toUpperCase();
+  for (const [k, n] of notes) if (n.id === want) return k;
+  return null;
+};
+const roomAnswers = (id) => roomMessages.filter((r) => noteRules.placeMessage(r.message, [id]) === 'box and panel')
+  .map((r) => r.message);
+// a markdown-it of its own with raw html off, so a message cannot put markup on a page that drives agterm, and with
+// images off, so it loads nothing; without markdown-it the text shows as it is
+const fillRoomText = (el, text) => {
+  if (typeof markdownit !== 'function') {
+    el.textContent = text;
+    el.classList.add('plain');
+    return;
+  }
+  if (!roomMd) {
+    roomMd = markdownit({html: false, linkify: true, breaks: true});
+    roomMd.disable('image');
+  }
+  el.innerHTML = roomMd.render(text);
+};
+const roomTime = (at) => {
+  if (typeof at !== 'string') return '';
+  const t = new Date(at);
+  return isNaN(t) ? at.slice(0, 40) : t.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+};
+// one message, in the panel or in a box under its note; every field but the text is set as text
+const roomItem = (m, inBox) => {
+  const el = document.createElement('div');
+  el.className = inBox ? 'room-answer' : 'room-msg';
+  el.innerHTML = '<div class="room-meta"></div><div class="room-text"></div>';
+  const meta = el.querySelector('.room-meta');
+  meta.textContent = [typeof m.from === 'string' ? m.from : '', roomTime(m.at)].filter(Boolean).join(' · ');
+  if (!inBox && typeof m.note === 'string' && m.note) {
+    const re = document.createElement('button');
+    re.type = 'button';
+    re.className = 'room-re';
+    re.textContent = 're ' + m.note.toUpperCase();
+    re.title = 'show the note';
+    re.addEventListener('click', () => { const key = noteKeyOf(m.note); if (key) showNoteKey(key); });
+    meta.appendChild(re);
+  }
+  fillRoomText(el.querySelector('.room-text'), m.text);
+  if (noteRules.longMessage(m.text)) {
+    el.classList.add('long');
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'room-more';
+    more.textContent = 'more';
+    more.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      more.textContent = el.classList.toggle('open') ? 'less' : 'more';
+    });
+    el.appendChild(more);
+  }
+  // reading an answer, or clicking a link in it, does not open the note's editor
+  if (inBox) el.addEventListener('click', (ev) => ev.stopPropagation());
+  return el;
+};
+const roomShown = () => !roomEl.hidden;
+const updateRoomCount = () => {
+  const unread = roomMessages.filter((r) => r.seq > roomRead).length;
+  roomBtn.querySelector('.n').textContent = unread;
+  roomBtn.classList.toggle('unread', unread > 0);
+};
+const markRoomRead = () => {
+  if (roomMessages.length) roomRead = roomMessages[roomMessages.length - 1].seq;
+  try { localStorage.setItem(readKey, String(roomRead)); } catch (e) { /* storage is optional */ }
+  updateRoomCount();
+};
+const toggleRoom = (on = roomEl.hidden) => {
+  if (roomBtn.hidden) return;
+  roomEl.hidden = !on;
+  if (!on) return;
+  markRoomRead();
+  roomList.scrollTop = roomList.scrollHeight;
+};
+// an open editor keeps its note as it is; closing it draws the note again
+const refreshNote = (key) => { if (key !== null && (!editing || editing.key !== key)) renderNote(key); };
+const takeRoom = (pulled) => {
+  const touched = new Set();
+  for (const {seq, value} of pulled) {
+    const message = noteRules.readMessage(value);
+    const place = noteRules.placeMessage(message, noteIds());
+    if (place === 'drop') continue;
+    roomMessages.push({seq, message});
+    roomList.appendChild(roomItem(message, false));
+    if (place === 'box and panel') touched.add(noteKeyOf(message.note));
+  }
+  roomBtn.hidden = !(pullState.shown && roomMessages.length);
+  for (const key of touched) refreshNote(key);
+  if (roomShown()) markRoomRead(); else updateRoomCount();
+};
+// reply as noteRules.pullStep reads it; the bridge decodes after only as a string
+function pullInbox(after) {
+  const why = (e) => String(e && e.message ? e.message : e);
+  const read = (r) => (r && r.pageInbox && Array.isArray(r.pageInbox.messages) ? {ok: true, inbox: r.pageInbox}
+    : {error: 'pull answered no pageInbox'});
+  if (bridged()) {
+    return agterm.request('session.overlay.pull', {args: {after: String(after)}}).then(read, (e) => ({bridge: true, error: why(e)}));
+  }
+  return fetch('/' + location.pathname.split('/')[1] + '/.agterm/pull?after=' + after)
+    .then((res) => (res.ok ? res.json().then(read, (e) => ({error: why(e)})) : {status: res.status}), (e) => ({error: why(e)}));
+}
+const pullRoom = () => {
+  pullInbox(pullState.after).then((reply) => {
+    const step = noteRules.pullStep(pullState, reply);
+    pullState = step.state;
+    if (step.next !== null) setTimeout(pullRoom, step.next);
+    takeRoom(step.messages);
+  });
+};
+// a reload pulls from 0 and gets the kept history back; what was read before it stays read
+const startRoom = () => {
+  if (!data.inbox || pullState) return;
+  try { roomRead = Number(localStorage.getItem(readKey)) || 0; } catch (e) { /* storage is optional */ }
+  roomBtn.addEventListener('click', () => toggleRoom());
+  roomEl.querySelector('.room-close').addEventListener('click', () => toggleRoom(false));
+  pullState = noteRules.pullStart();
+  pullRoom();
 };
 
 // one popup serves the heading list, the note list and the inbox; a source supplies {label, text, level, go} items,
