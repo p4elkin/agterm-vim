@@ -1687,9 +1687,10 @@ error keeps those names for compatibility.
   `tree`.
 - `session overlay result --page ID` — the outcome of the page `open --html` named (`result.pageID`),
   readable after the page and its session are gone, up to the 32 most recent finished outcomes (a page still
-  open is never evicted; an aged-out id answers `no such page`): `result.pageOutcome` `{pageID, outcome, value?}` with
-  `outcome` `pending`, `submitted` (with its `value`, possibly empty) or `dismissed`. Prints that JSON and
-  exits 0 submitted, 2 dismissed, 1 still pending or on error. Errors `no such page`, `invalid page id`;
+  open is never evicted; an aged-out id answers `no such page`): `result.pageOutcome` `{pageID, outcome, value?, sends?, sent?}`
+  with `outcome` `pending`, `submitted` (with its `value`, possibly empty) or `dismissed`. A `pending` page that used
+  `session overlay send` also carries `sends`, the count, and `sent`, the last value; both are absent before the first
+  send. Prints that JSON and exits 0 submitted, 2 dismissed, 1 still pending or on error. Errors `no such page`, `invalid page id`;
   `--page cannot be combined with --pane`.
 - `session overlay submit --value TEXT [--pane left|right] [--target] [--window W]` — answer an HTML page
   with TEXT (empty is a real answer) and close it, as its `session.overlay.submit` control does; a
@@ -1699,7 +1700,15 @@ error keeps those names for compatibility.
   draft of the HTML page in the slot and leave it open (`session.overlay.draft`): a close then ends the page `dismissed`
   with `value` set to the draft, and an empty TEXT drops it. A submit replaces it. webrev pages send it as you type, so
   closing one without Submit hands back the notes. A page served by a headless origin posts its draft to
-  `/<token>/.agterm/draft` instead. An agterm without the command refuses it and the page stays open.
+  `/<token>/.agterm/draft` instead. An agterm without the command refuses it and the page stays open. For a page shown
+  for another Mac it answers `draft on the Mac that opened the page`.
+- `session overlay send --value TEXT [--pane left|right] [--target] [--window W]` (fork only) — hand agterm the page's
+  full notes snapshot and leave it open (`session.overlay.send`); empty TEXT is a real snapshot. `result --page` then
+  answers `pending` with `sends` and `sent`; a submit or close drops both. Read them on the Mac or server that opened
+  the page: a viewer Mac's local id for an attached page answers a bare `pending`. A page served by a headless origin
+  posts to `/<token>/.agterm/send` instead. Errors `no overlay`, `the overlay is not an html page`, and for a page shown
+  for another Mac `send on the Mac that opened the page`; a headless origin whose presenting Mac predates the command
+  refuses it as `the presenting Mac is too old for it`.
 - `session overlay result [--pane left|right] [--target] [--window W]` — returns `result.exitCode` once
   the overlay has closed. Errors `overlay still running` while up, `no overlay result` if none ran.
   `--pane` reads that pane's overlay; omit it for the session-wide one. A HUD runs the app's own painter,

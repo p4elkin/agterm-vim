@@ -856,8 +856,8 @@ final class ControlServerFollowCompanionsTests: XCTestCase {
 
         server.startRemotePresentation(for: row)
 
-        XCTAssertEqual(transport.hellos.last, PresentationHello(version: PresentationCodec.version, kinds: PresentationHub.supportedKinds + ["forward"],
-                                                                mode: .presenter))
+        let kinds = PresentationHub.supportedKinds + ["forward"] + PresentationHub.forwardKinds.values.sorted()
+        XCTAssertEqual(transport.hellos.last, PresentationHello(version: PresentationCodec.version, kinds: kinds, mode: .presenter))
     }
 
     // MARK: - fixtures

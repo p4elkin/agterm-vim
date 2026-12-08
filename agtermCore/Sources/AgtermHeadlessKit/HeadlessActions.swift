@@ -59,26 +59,36 @@ public final class HeadlessActions: ControlActions {
                 await headless.forwarder.forward(request, session: session?.id)
             }
         case .forwarded:
-            return withDraft(await headless.forwarder.forward(request, session: session?.id), for: request)
+            return withPageValues(await headless.forwarder.forward(request, session: session?.id), for: request)
         case .refused(let reason):
             return ControlResponse(ok: false, error: HeadlessCatalog.refusal(request.cmd, reason))
         case .served, .job: return await ControlDispatcher(actions: self).dispatch(request) ?? refuse(request.cmd)
         }
     }
 
-    /// A served page the Mac answers as dismissed carries the submit or the draft it posted here, which the Mac never
-    /// saw; a submit can land while the poll is forwarded, and wins over any draft, the Mac's own included.
-    private func withDraft(_ response: ControlResponse, for request: ControlRequest) -> ControlResponse {
+    /// A served page's result carries what it posted here, which the Mac never saw: a pending one its sends, and a
+    /// dismissed one its draft. A submit can land while the poll is forwarded, and wins over the Mac's answer;
+    /// otherwise a value the Mac answered with stands. Any end drops the sends.
+    private func withPageValues(_ response: ControlResponse, for request: ControlRequest) -> ControlResponse {
         guard request.cmd == .sessionOverlayResult, let page = request.args?.page,
-              let outcome = response.result?.pageOutcome, outcome.outcome == .dismissed else { return response }
-        if let value = headless.pages.submittedValue(page: page) {
+              let outcome = response.result?.pageOutcome else { return response }
+        if outcome.outcome != .pending { headless.pages.dropSent(page: page) }
+        if outcome.outcome != .submitted, let value = headless.pages.submittedValue(page: page) {
             headless.forwarder.markEnded(page: page)
             return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
                                                                                                        value: value)))
         }
-        guard outcome.value == nil, let draft = headless.pages.draftValue(page: page) else { return response }
-        return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: outcome.pageID, outcome: .dismissed,
-                                                                                                   value: draft)))
+        switch outcome.outcome {
+        case .pending:
+            guard outcome.sends == nil, let sent = headless.pages.sent(page: page) else { return response }
+            return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: outcome.pageID, outcome: .pending,
+                                                                                                       sends: sent.count, sent: sent.last)))
+        case .dismissed:
+            guard outcome.value == nil, let draft = headless.pages.draftValue(page: page) else { return response }
+            return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: outcome.pageID, outcome: .dismissed,
+                                                                                                       value: draft)))
+        case .submitted: return response
+        }
     }
 
     /// An `--html` page is a file here and is drawn on the Mac, so the Mac loads it from this origin's page
@@ -665,6 +675,9 @@ public final class HeadlessActions: ControlActions {
     }
     public func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
         refuse(.sessionOverlayDraft)
+    }
+    public func sendSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
+        refuse(.sessionOverlaySend)
     }
 
     public func copySessionOverlaySelection(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {

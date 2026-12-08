@@ -106,6 +106,9 @@ is the `.claude/rules` file that owns the design.
 - **Page drafts** — `session overlay draft` keeps what a page has typed so far, and its server's
   `/<token>/.agterm/draft` does the same for a served page; a close then ends the page `dismissed` with that value,
   which webrev hands back as a partial answer. `.claude/rules/headless-origin.md`, `--html` pages.
+- **Page send** — `session overlay send` hands agterm a page's notes so far while it stays open, and a served page posts
+  to `/<token>/.agterm/send`; `result --page` answers `pending` with `sends` and the last `sent` snapshot.
+  `.claude/rules/control-api.md`, `HtmlPageOutcomes`; `.claude/rules/headless-origin.md`, `--html` pages.
 
 **libghostty**
 

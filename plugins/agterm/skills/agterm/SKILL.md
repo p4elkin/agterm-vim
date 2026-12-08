@@ -625,6 +625,7 @@ omitted when expanded).
   `session overlay result [--pane left|right] | --page ID` ·
   `session overlay submit --value TEXT [--pane left|right]` ·
   `session overlay draft --value TEXT [--pane left|right]` ·
+  `session overlay send --value TEXT [--pane left|right]` ·
   `session overlay copy [--pane left|right]` ·
   `session overlay text [--all] [--lines N] [--pane left|right]` — run a program (or show an HTML page, see
   [Displaying an HTML artifact](#displaying-an-html-artifact)) on top of a session; `--block`

@@ -146,6 +146,7 @@ class MockControlActionsBase {
         case overlayResult(target: String?, window: String?, pane: OverlayPane?)
         case overlaySubmit(target: String?, window: String?, pane: OverlayPane?, value: String)
         case overlayDraft(target: String?, window: String?, pane: OverlayPane?, value: String)
+        case overlaySend(target: String?, window: String?, pane: OverlayPane?, value: String)
         case pageResult(UUID)
         case overlayCopy(target: String?, window: String?, pane: OverlayPane?)
         case overlayText(target: String?, window: String?, ControlSessionOverlayTextOptions)
@@ -982,6 +983,11 @@ class MockControlActionsBase {
 
     func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
         calls.append(.overlayDraft(target: target, window: window, pane: pane, value: value))
+        return ControlResponse(ok: true)
+    }
+
+    func sendSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
+        calls.append(.overlaySend(target: target, window: window, pane: pane, value: value))
         return ControlResponse(ok: true)
     }
 

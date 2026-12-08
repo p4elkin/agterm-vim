@@ -267,6 +267,9 @@ public protocol ControlActions {
     /// Keeps `value` as the draft of the page in the addressed slot and leaves it open: a close then ends it
     /// dismissed with the draft as its value, and an empty value drops it.
     func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse
+    /// Keeps `value` as the last notes snapshot the page in the addressed slot sent and leaves it open; its pending
+    /// `session.overlay.result --page` carries the snapshot and the count of sends.
+    func sendSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse
     /// The selector outcome of page `pageID`, readable after the page and its session are gone.
     func htmlPageResult(_ pageID: UUID) -> ControlResponse
     /// The overlay's own current selection, the arm `session.copy` cannot reach: that one addresses the pane

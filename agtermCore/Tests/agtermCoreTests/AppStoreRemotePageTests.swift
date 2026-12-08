@@ -136,6 +136,18 @@ struct AppStoreRemotePageTests {
         #expect(presenter.bodies.allSatisfy { if case .pageRequest = $0 { false } else { true } })
     }
 
+    @Test func sendToARemoteOverlayPageIsKeptUnderItsPageId() throws {
+        let (session, _) = try origin(split: true)
+        let page = file()
+        #expect(open(session, page, pane: .right) == .opened)
+
+        #expect(store.sendHtmlOverlay(session.id, pane: .right, value: "notes") == nil)
+
+        #expect(HtmlPageOutcomes.shared.outcome(for: page.id)
+            == ControlHtmlPageOutcome(pageID: page.id.uuidString, outcome: .pending, sends: 1, sent: "notes"))
+        #expect(session.remoteOverlays.slot(.right)?.page?.overlay.id == page.id)
+    }
+
     @Test func anAcceptingPageIsOfferedWithItsOptionAndAnOrdinaryOneWithout() throws {
         let (session, _) = try origin(split: true)
         #expect(open(session, accepting(), pane: .left) == .opened)

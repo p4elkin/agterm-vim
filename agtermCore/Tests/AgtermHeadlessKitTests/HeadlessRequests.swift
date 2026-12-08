@@ -195,6 +195,7 @@ enum HeadlessRequests {
         request(.sessionOverlayResult, target: target),
         request(.sessionOverlaySubmit, target: target) { $0.value = "" },
         request(.sessionOverlayDraft, target: target) { $0.value = "" },
+        request(.sessionOverlaySend, target: target) { $0.value = "" },
         request(.sessionOverlayCopy, target: target),
         request(.sessionOverlayHide, target: target),
         request(.sessionOverlayShow, target: target),

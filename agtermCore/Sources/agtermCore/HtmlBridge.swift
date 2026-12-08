@@ -54,6 +54,7 @@ public enum HtmlBridge {
     // resize included: a pane page's own request then meets the pane refusal instead of resizing the session's
     private static let ownOverlay: Set<Command> = [.sessionOverlayClose, .sessionOverlayReload, .sessionOverlayResize,
                                                    .sessionOverlayNavigate, .sessionOverlaySubmit, .sessionOverlayDraft,
+                                                   .sessionOverlaySend,
                                                    .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle,
                                                    .sessionOverlayFollow, .sessionOverlaySearch, .sessionOverlayChanges,
                                                    .sessionOverlayFiles, .sessionOverlayWrap, .sessionOverlayExpand]

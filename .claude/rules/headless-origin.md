@@ -49,7 +49,10 @@ nil means the stream adapter owns the connection and wrote the ok reply itself.
 for `control.forwarded`; the frames are in [[control-api]]'s Remote sessions.
 - It is refused, as `<cmd> cannot be forwarded: <reason>`, without a `--target` naming one of this origin's sessions by
   full id (`active` or a prefix does not count), with no presenter, with a presenter whose hello lacked `forward`, or
-  over the frame limit. The presenter leaving answers `the presenting Mac left`.
+  over the frame limit. A command in `PresentationHub.forwardKinds` also needs its kind in the hello: an older Mac's
+  closed `Command` cannot decode it and would drop the whole link, so it is refused as
+  `the presenting Mac is too old for it`. The map starts with `session.overlay.send`; `session.overlay.draft` predates
+  it and is forwarded on `forward` alone. The presenter leaving answers `the presenting Mac left`.
 - A presenter silent past the deadline is dropped as stale (`PresentationHub.dropPresenter`), so the role passes to
   the next presenter-mode viewer, and a new request is sent once more to it. A pick or page poll is not resent: its
   Mac is gone. Without this a laptop that took the role in a dark wake held it until the 30-second stale timeout.
@@ -94,9 +97,15 @@ publishes the file's folder (or `--cwd`) in `HeadlessPages` under a random token
   Mac's `dismissed` never reaches the caller. The token limit drops submitted pages before open ones.
 - `POST /<token>/.agterm/draft` keeps what the page has typed so far, replaced by each post and dropped by an empty
   one or the submit (409 after it). The Mac never sees it, so a `dismissed` the forward answers for that page is
-  given the draft as its `value` here (`HeadlessActions.withDraft`). On a Mac row the same draft is
+  given the draft as its `value` here (`HeadlessActions.withPageValues`). On a Mac row the same draft is
   `session.overlay.draft` (`HtmlPageOutcomes.draft`), which `settle` carries across Macs. A submit that lands while
   the poll is forwarded answers `submitted` there too.
+- `POST /<token>/.agterm/send` keeps the page's last notes snapshot (an empty one counts) and counts the sends, with
+  the draft's answers: 204, 404 unknown or unbound, 409 after the submit. They live on the token's entry, so the
+  submit, `forget` and eviction drop them with the page, as does any result answer that is not `pending`. A `pending`
+  the forward answers for that page gains `sent` and `sends` here (`withPageValues`), unless the Mac's answer already
+  carries sends; a submit that lands while that poll is forwarded answers `submitted`. On a Mac row it is
+  `session.overlay.send` (`HtmlPageOutcomes.send`).
 - The page is plain http, which ATS blocks for a Tailscale name or a `100.x` address: `NSAllowsLocalNetworking`
   covers only unqualified names, `.local` and private IP literals. `agterm/Info.plist` therefore exempts `ts.net`
   and its subdomains (`NSExceptionAllowsInsecureHTTPLoads`); a page host outside `ts.net` fails to load.

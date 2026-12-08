@@ -545,4 +545,98 @@ struct HeadlessActionsTests {
         #expect(fixture.runner.calls.isEmpty)
     }
 
+    /// Opens a served page bound to `page-1` and answers its token.
+    private func servedPage(_ fixture: HeadlessActionFixture, _ folder: HeadlessPagesTests.Folder,
+                            _ presenter: HeadlessForwarderTests.Presenter) async throws -> String {
+        let target = fixture.session.id.uuidString
+        let open = Task { await fixture.actions.respond(to: HeadlessRequests.request(.sessionOverlayOpen, target: target) {
+            $0.html = folder.path + "/report.html"
+        }) }
+        for _ in 0..<200 where presenter.forwards.isEmpty { await Task.yield() }
+        let url = try #require(presenter.forwards.first?.request.args?.url)
+        var opened = ControlResult(id: target)
+        opened.pageID = "page-1"
+        presenter.reply(ControlResponse(ok: true, result: opened))
+        #expect(await open.value.ok)
+        return String(url.split(separator: "/")[2])
+    }
+
+    private func forwardedResult(_ fixture: HeadlessActionFixture, _ presenter: HeadlessForwarderTests.Presenter,
+                                 answer: ControlHtmlPageOutcome, during: () -> Void = {}) async -> ControlHtmlPageOutcome? {
+        let result = Task { await fixture.actions.respond(to: ControlRequest(cmd: .sessionOverlayResult, args: ControlArgs(page: "page-1"))) }
+        for _ in 0..<200 where presenter.forwards.count < 2 { await Task.yield() }
+        during()
+        presenter.reply(ControlResponse(ok: true, result: ControlResult(pageOutcome: answer)), to: 1)
+        return await result.value.result?.pageOutcome
+    }
+
+    @Test func forwardedPendingResultCarriesTheServedSend() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let token = try await servedPage(fixture, folder, presenter)
+        #expect(fixture.headless.pages.send(token: token, value: "first") == .recorded)
+        #expect(fixture.headless.pages.send(token: token, value: "second") == .recorded)
+
+        let outcome = await forwardedResult(fixture, presenter, answer: ControlHtmlPageOutcome(pageID: "page-1", outcome: .pending))
+
+        #expect(outcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .pending, sends: 2, sent: "second"))
+    }
+
+    @Test func forwardedDismissedStillCarriesTheDraft() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let token = try await servedPage(fixture, folder, presenter)
+        #expect(fixture.headless.pages.send(token: token, value: "sent") == .recorded)
+        #expect(fixture.headless.pages.draft(token: token, value: "typed") == .recorded)
+
+        let outcome = await forwardedResult(fixture, presenter, answer: ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed))
+
+        #expect(outcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed, value: "typed"))
+    }
+
+    @Test func aSubmitDuringAForwardedPendingPollAnswersSubmitted() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let token = try await servedPage(fixture, folder, presenter)
+        #expect(fixture.headless.pages.send(token: token, value: "sent") == .recorded)
+
+        let outcome = await forwardedResult(fixture, presenter, answer: ControlHtmlPageOutcome(pageID: "page-1", outcome: .pending)) {
+            #expect(fixture.headless.pages.submit(token: token, value: "final") == .recorded)
+        }
+
+        #expect(outcome == ControlHtmlPageOutcome(pageID: "page-1", outcome: .submitted, value: "final"))
+    }
+
+    @Test func aForwardedEndDropsTheServedSends() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let token = try await servedPage(fixture, folder, presenter)
+        #expect(fixture.headless.pages.send(token: token, value: "sent") == .recorded)
+
+        _ = await forwardedResult(fixture, presenter, answer: ControlHtmlPageOutcome(pageID: "page-1", outcome: .dismissed))
+
+        #expect(fixture.headless.pages.sent(page: "page-1") == nil)
+    }
+
+    @Test func aForwardedPendingThatCarriesSendsIsLeftAsIs() async throws {
+        let folder = try HeadlessPagesTests.Folder()
+        let fixture = try HeadlessActionFixture(pageHost: "127.0.0.1")
+        defer { fixture.cleanUp() }
+        let presenter = try HeadlessForwarderTests.Presenter(fixture.headless.hub, session: fixture.session.id)
+        let token = try await servedPage(fixture, folder, presenter)
+        #expect(fixture.headless.pages.send(token: token, value: "served") == .recorded)
+        let mac = ControlHtmlPageOutcome(pageID: "page-1", outcome: .pending, sends: 5, sent: "mac")
+
+        let outcome = await forwardedResult(fixture, presenter, answer: mac)
+
+        #expect(outcome == mac)
+    }
 }

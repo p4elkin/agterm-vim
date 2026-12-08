@@ -100,6 +100,73 @@ struct HtmlPageOutcomesTests {
         #expect(outcomes.outcome(for: id) == ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed, value: "typed"))
     }
 
+    @Test func sendKeepsLastSnapshotAndCountsWhilePending() throws {
+        let id = try open()
+        #expect(store.sendHtmlOverlay(session.id, pane: nil, value: "one") == nil)
+        #expect(store.sendHtmlOverlay(session.id, pane: nil, value: "") == nil)
+        #expect(store.sendHtmlOverlay(session.id, pane: nil, value: "three") == nil)
+        #expect(session.overlayActive)
+        #expect(outcomes.outcome(for: id) == ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .pending, sends: 3, sent: "three"))
+        #expect(store.sendHtmlOverlay(session.id, pane: nil, value: "") == nil)
+        #expect(outcomes.outcome(for: id) == ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .pending, sends: 4, sent: ""))
+    }
+
+    @Test func pendingBeforeAnySendEncodesWithoutSendFields() throws {
+        let id = try open()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let wire = String(decoding: try encoder.encode(try #require(outcomes.outcome(for: id))), as: UTF8.self)
+        #expect(wire == #"{"outcome":"pending","pageID":"\#(id.uuidString)"}"#)
+    }
+
+    @Test func sendOnEndedPageIsRefused() throws {
+        #expect(store.sendHtmlOverlay(session.id, pane: nil, value: "x") == .noOverlay)
+        #expect(store.sendHtmlOverlay(UUID(), pane: nil, value: "x") == .unknownSession)
+        let id = try open()
+        #expect(store.closeOverlay(session.id))
+        #expect(!outcomes.send(id, value: "late"))
+        #expect(outcomes.outcome(for: id) == ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed))
+    }
+
+    @Test func submitAndDismissDropTheSentSnapshot() throws {
+        let submitted = try open()
+        #expect(store.sendHtmlOverlay(session.id, pane: nil, value: "sent") == nil)
+        #expect(store.submitHtmlOverlay(session.id, pane: nil, value: "final") == nil)
+        #expect(outcomes.outcome(for: submitted) == ControlHtmlPageOutcome(pageID: submitted.uuidString, outcome: .submitted, value: "final"))
+
+        let dismissed = try open()
+        #expect(store.sendHtmlOverlay(session.id, pane: nil, value: "sent") == nil)
+        #expect(store.closeOverlay(session.id))
+        #expect(outcomes.outcome(for: dismissed) == ControlHtmlPageOutcome(pageID: dismissed.uuidString, outcome: .dismissed))
+    }
+
+    @Test func sendOnAReplicaPageNamesSend() throws {
+        let replica = HtmlOverlay(source: .file(path: "/tmp/a/pick.html", grantRoot: nil), replicaOf: UUID())
+        #expect(store.openHtmlOverlay(session.id, pane: nil, overlay: replica, sizePercent: nil) == nil)
+
+        let failure = store.sendHtmlOverlay(session.id, pane: nil, value: "x")
+
+        #expect(failure == .replica)
+        #expect(failure?.message(for: .sessionOverlaySend) == "send on the Mac that opened the page")
+        #expect(failure?.message(for: .sessionOverlaySubmit) == OverlayHtmlError.replicaSubmit)
+    }
+
+    @Test func draftOnAReplicaPageNamesDraft() throws {
+        let replica = HtmlOverlay(source: .file(path: "/tmp/a/pick.html", grantRoot: nil), replicaOf: UUID())
+        #expect(store.openHtmlOverlay(session.id, pane: nil, overlay: replica, sizePercent: nil) == nil)
+
+        let failure = store.draftHtmlOverlay(session.id, pane: nil, value: "x")
+
+        #expect(failure == .replica)
+        #expect(failure?.message(for: .sessionOverlayDraft) == "draft on the Mac that opened the page")
+    }
+
+    @Test func settleTreatsPendingWithSendsAsNoDraft() throws {
+        let id = try open()
+        outcomes.settle(id, like: ControlHtmlPageOutcome(pageID: "origin", outcome: .pending, sends: 2, sent: "notes"))
+        #expect(outcomes.outcome(for: id) == ControlHtmlPageOutcome(pageID: id.uuidString, outcome: .dismissed))
+    }
+
     @Test func closingAPendingPageRecordsDismissed() throws {
         let id = try open()
         #expect(store.closeOverlay(session.id))

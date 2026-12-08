@@ -154,7 +154,16 @@ extension ControlServer: ControlActions {
     func draftSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
         resolver.resolveSession(target, window: window) { store, id in
             if let failure = store.draftHtmlOverlay(id, pane: pane, value: value) {
-                return ControlResponse(ok: false, error: failure.message)
+                return ControlResponse(ok: false, error: failure.message(for: .sessionOverlayDraft))
+            }
+            return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
+        }
+    }
+
+    func sendSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
+        resolver.resolveSession(target, window: window) { store, id in
+            if let failure = store.sendHtmlOverlay(id, pane: pane, value: value) {
+                return ControlResponse(ok: false, error: failure.message(for: .sessionOverlaySend))
             }
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
         }

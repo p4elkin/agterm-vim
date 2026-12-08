@@ -1321,6 +1321,21 @@ extension RemotePresentationClientTests {
             return
         }
         #expect(!plain.kinds.contains("forward"))
-        #expect(forwarding.kinds == Self.kindsWithoutForward.filter { $0 != PresentationHub.pageAcceptKind } + ["forward"])
+        #expect(forwarding.kinds == Self.kindsWithoutForward.filter { $0 != PresentationHub.pageAcceptKind } + ["forward"]
+            + PresentationHub.forwardKinds.values.sorted())
+    }
+
+    @Test func theHelloListsEachForwardedCommandItDecodesOnlyWithTheEffect() throws {
+        makeClient().start()
+        makeForwardingClient(Forwards()).start()
+
+        guard case .hello(let plain) = try #require(transport.links[0].sent.first).body,
+              case .hello(let forwarding) = try #require(transport.links[1].sent.first).body else {
+            Issue.record("expected two hellos")
+            return
+        }
+        let send = try #require(PresentationHub.forwardKinds[.sessionOverlaySend])
+        #expect(forwarding.kinds.contains(send))
+        #expect(!plain.kinds.contains(send))
     }
 }

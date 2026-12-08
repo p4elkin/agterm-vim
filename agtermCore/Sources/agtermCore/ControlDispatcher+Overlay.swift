@@ -1,17 +1,26 @@
 import Foundation
 
 extension ControlDispatcher {
-    /// `session.overlay.submit` answers the page with `value` and closes it; `session.overlay.draft` keeps it open.
+    /// `session.overlay.submit` answers the page with `value` and closes it; `session.overlay.draft` and
+    /// `session.overlay.send` keep it open.
     private func dispatchSessionOverlayPageValue(_ request: ControlRequest) -> ControlResponse {
-        let draft = request.cmd == .sessionOverlayDraft
         guard let value = request.args?.value else {
-            return ControlResponse(ok: false, error: draft ? OverlayHtmlError.draftValue : OverlayHtmlError.submitValue)
+            let missing = switch request.cmd {
+            case .sessionOverlayDraft: OverlayHtmlError.draftValue
+            case .sessionOverlaySend: OverlayHtmlError.sendValue
+            default: OverlayHtmlError.submitValue
+            }
+            return ControlResponse(ok: false, error: missing)
         }
         switch parseOverlayPane(request.args?.pane) {
         case .rejected(let response): return response
         case .pane(let pane):
-            return draft ? actions.draftSessionOverlay(request.target, window: request.args?.window, pane: pane, value: value)
-                : actions.submitSessionOverlay(request.target, window: request.args?.window, pane: pane, value: value)
+            let window = request.args?.window
+            switch request.cmd {
+            case .sessionOverlayDraft: return actions.draftSessionOverlay(request.target, window: window, pane: pane, value: value)
+            case .sessionOverlaySend: return actions.sendSessionOverlay(request.target, window: window, pane: pane, value: value)
+            default: return actions.submitSessionOverlay(request.target, window: window, pane: pane, value: value)
+            }
         }
     }
 
@@ -156,7 +165,7 @@ extension ControlDispatcher {
             case .pane(let pane):
                 return actions.sessionOverlayResult(request.target, window: request.args?.window, pane: pane)
             }
-        case .sessionOverlaySubmit, .sessionOverlayDraft:
+        case .sessionOverlaySubmit, .sessionOverlayDraft, .sessionOverlaySend:
             return dispatchSessionOverlayPageValue(request)
         case .sessionOverlayCopy:
             switch parseOverlayPane(request.args?.pane) {

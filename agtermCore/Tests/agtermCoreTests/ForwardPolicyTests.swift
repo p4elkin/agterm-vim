@@ -34,7 +34,8 @@ struct ForwardPolicyTests {
         "ask.open", "ask.result", "ask.cancel", "session.overlay.job.run", "session.terminate",
     ]
     static let forwarded: Set<String> = [
-        "session.overlay.reload", "session.overlay.navigate", "session.overlay.submit", "session.overlay.draft", "session.overlay.copy",
+        "session.overlay.reload", "session.overlay.navigate", "session.overlay.submit", "session.overlay.draft", "session.overlay.send",
+        "session.overlay.copy",
         "session.overlay.text", "session.rebased.show", "session.rebased.toggle", "pick.open", "pick.result", "pick.cancel",
         "session.flag", "session.tint", "session.info", "session.progress", "session.select", "session.reveal", "session.focus", "session.background",
         "session.copy", "session.paste", "session.paste.text", "session.selectall", "session.search",
@@ -46,6 +47,12 @@ struct ForwardPolicyTests {
         "session.overlay.open", "session.overlay.close", "session.overlay.resize", "session.overlay.result",
         "zmx.attach",
     ]
+
+    @Test func sendIsForwardedWhetherOrNotAJobIsHeld() {
+        for holdsJob in [false, true] {
+            #expect(ForwardPolicy.route(ControlRequest(cmd: .sessionOverlaySend, args: ControlArgs(value: "")), holdsJob: holdsJob) == .forwarded)
+        }
+    }
 
     @Test func everyCommandHasTheExpectedKind() throws {
         let declared = try Self.declaredCommands()
