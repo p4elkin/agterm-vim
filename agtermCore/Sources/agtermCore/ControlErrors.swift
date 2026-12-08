@@ -124,6 +124,10 @@ public enum OverlayHtmlError {
     public static let replicaSend = "send on the Mac that opened the page"
     /// replicaDraft: a page shown here for another Mac keeps its draft there, through the page itself.
     public static let replicaDraft = "draft on the Mac that opened the page"
+    /// replicaPull: a page shown here for another Mac reads its inbox there, through the page itself.
+    public static let replicaPull = "pull on the Mac that opened the page"
+    /// replicaPush: this Mac's id for a page another Mac opened names no inbox; push to that Mac's page id there.
+    public static let replicaPush = "push on the Mac that opened the page"
     /// remoteLoopback: a loopback URL names this Mac, so the presenting Mac cannot load it.
     public static let remoteLoopback = "a loopback url names this Mac, so the Mac presenting the session cannot load it"
     public static let remoteTooLarge = "page too large to show on another Mac"
@@ -138,6 +142,17 @@ public enum OverlayHtmlError {
     public static let submitValue = "session.overlay.submit requires a value"
     public static let draftValue = "session.overlay.draft requires a value"
     public static let sendValue = "session.overlay.send requires a value"
+    public static let pushValue = "session.overlay.push requires a value"
+    public static let pushPage = "session.overlay.push requires a page id"
+    /// pushTooLarge: one pushed value is at most `PageInbox.valueBytes`, measured JSON-escaped (`PageInbox.measure`).
+    public static let pushTooLarge = "session.overlay.push value is over 64 KiB once JSON-escaped"
+    public static let pullAfter = "session.overlay.pull: after must be a whole number, 0 or more"
+    /// pushNoBridge, pullNoBridge: only a page with the `agterm` bridge reads an inbox; a URL, picture, document or other
+    /// file has none, and a page a headless origin serves is a URL here whose inbox is on that origin.
+    public static let pushNoBridge = "session.overlay.push: this page has no bridge to read it"
+    public static let pullNoBridge = "session.overlay.pull: this page has no bridge to read it"
+    /// headlessPullSlot: a headless origin records no pane for a page it serves, so its inbox is read by page id.
+    public static let headlessPullSlot = "session.overlay.pull on a headless row reads a served page by id: pull --page <id>"
     public static let invalidPageID = "invalid page id"
     /// unknownPage: no page with that id was opened, or its outcome aged out of the retained results.
     public static let unknownPage = "no such page"

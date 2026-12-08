@@ -563,6 +563,46 @@ struct OverlayCommandsTests {
         #expect(rejects(["session", "overlay", "send", "--value", "x", "--pane", "middle"]))
     }
 
+    @Test func overlayPushBuildsAPageRequest() throws {
+        let push = try request(["session", "overlay", "push", "--page", "P1", "--value", ""])
+        #expect(push.cmd == .sessionOverlayPush)
+        #expect(push.target == nil)
+        #expect(push.args == ControlArgs(value: "", page: "P1"))
+        #expect(rejects(["session", "overlay", "push", "--value", "x"]))
+        #expect(rejects(["session", "overlay", "push", "--page", "P1"]))
+    }
+
+    @Test func overlayPullBuildsAnAfterRequest() throws {
+        let pull = try request(["session", "overlay", "pull", "--after", "1", "--pane", "right", "--target", "s"])
+        #expect(pull.cmd == .sessionOverlayPull)
+        #expect(pull.target == "s")
+        #expect(pull.args?.after == "1")
+        #expect(pull.args?.pane == "right")
+        #expect(pull.args?.page == nil)
+        #expect(try request(["session", "overlay", "pull"]).args?.after == nil)
+        #expect(rejects(["session", "overlay", "pull", "--after", "-1"]))
+        #expect(rejects(["session", "overlay", "pull", "--pane", "middle"]))
+    }
+
+    @Test func overlayPullByPageBuildsAPageRequest() throws {
+        let pull = try request(["session", "overlay", "pull", "--page", "P1", "--after", "2"])
+        #expect(pull.cmd == .sessionOverlayPull)
+        #expect(pull.target == nil)
+        #expect(pull.args == ControlArgs(after: "2", page: "P1"))
+        #expect(rejects(["session", "overlay", "pull", "--page", "P1", "--pane", "right"]))
+    }
+
+    @Test func pullPrintsTheInboxAndPushItsSeq() throws {
+        var pulled = ControlResult()
+        pulled.pageInbox = ControlPageInbox(messages: [ControlPageInboxMessage(seq: 2, value: "b")], last: 2, newest: 2)
+        let printed = SocketClient.formatResponse(ControlResponse(ok: true, result: pulled))
+        #expect(try JSONDecoder().decode(ControlPageInbox.self, from: Data(printed.utf8)) == pulled.pageInbox)
+
+        var pushed = ControlResult(pageID: "P1")
+        pushed.seq = 3
+        #expect(SocketClient.formatResponse(ControlResponse(ok: true, result: pushed)) == "seq 3")
+    }
+
     @Test func resultWithAPageReadsThePageAndNoSession() throws {
         let req = try request(["session", "overlay", "result", "--page", "P1"])
         #expect(req.cmd == .sessionOverlayResult)

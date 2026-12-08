@@ -24,6 +24,27 @@ extension ControlDispatcher {
         }
     }
 
+    /// `session.overlay.push` queues a message for a page by its id; `session.overlay.pull` reads a page's inbox, by its
+    /// id or by the slot holding it.
+    private func dispatchSessionOverlayInbox(_ request: ControlRequest) -> ControlResponse {
+        if request.cmd == .sessionOverlayPush {
+            guard let page = request.args?.page else { return ControlResponse(ok: false, error: OverlayHtmlError.pushPage) }
+            guard let id = UUID(uuidString: page) else { return ControlResponse(ok: false, error: OverlayHtmlError.invalidPageID) }
+            guard let value = request.args?.value else { return ControlResponse(ok: false, error: OverlayHtmlError.pushValue) }
+            return actions.pushHtmlPage(id, value: value)
+        }
+        guard let after = PageInbox.cursor(request.args?.after) else { return ControlResponse(ok: false, error: OverlayHtmlError.pullAfter) }
+        if let page = request.args?.page {
+            guard let id = UUID(uuidString: page) else { return ControlResponse(ok: false, error: OverlayHtmlError.invalidPageID) }
+            return actions.pullHtmlPage(id, after: after)
+        }
+        switch parseOverlayPane(request.args?.pane) {
+        case .rejected(let response): return response
+        case .pane(let pane):
+            return actions.pullSessionOverlay(request.target, window: request.args?.window, pane: pane, after: after)
+        }
+    }
+
     /// Validates the overlay commands before the host resolves the session or touches its slots.
     func dispatchSessionOverlayCommand(_ request: ControlRequest) -> ControlResponse {
         switch request.cmd {
@@ -167,6 +188,8 @@ extension ControlDispatcher {
             }
         case .sessionOverlaySubmit, .sessionOverlayDraft, .sessionOverlaySend:
             return dispatchSessionOverlayPageValue(request)
+        case .sessionOverlayPush, .sessionOverlayPull:
+            return dispatchSessionOverlayInbox(request)
         case .sessionOverlayCopy:
             switch parseOverlayPane(request.args?.pane) {
             case .rejected(let response): return response

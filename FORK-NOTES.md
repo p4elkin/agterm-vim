@@ -109,6 +109,10 @@ is the `.claude/rules` file that owns the design.
 - **Page send** — `session overlay send` hands agterm a page's notes so far while it stays open, and a served page posts
   to `/<token>/.agterm/send`; `result --page` answers `pending` with `sends` and the last `sent` snapshot.
   `.claude/rules/control-api.md`, `HtmlPageOutcomes`; `.claude/rules/headless-origin.md`, `--html` pages.
+- **Page inbox** — `session overlay push --page` queues messages for an open page and `session overlay pull` reads them
+  after a seq, by the page's own bridge or `--page`; a served page reads `/<token>/.agterm/pull`. The newest 200 and
+  2 MiB are kept until the page ends; sizes are measured JSON-escaped (`PageInbox.measure`). `.claude/rules/control-api.md`, `HtmlPageOutcomes`;
+  `.claude/rules/headless-origin.md`, `--html` pages.
 
 **libghostty**
 

@@ -35,6 +35,9 @@ publishes an empty body with only a warning on stderr.
   Linux session serves. `session overlay result --page` then answers `pending` with `sends`, the count, and `sent`,
   the last notes; a page that never sent answers as before. A headless session whose presenting Mac predates the
   command refuses it by name instead of dropping that Mac's link.
+- `session overlay push --page ID --value TEXT` queues a message for an open HTML page, and the page reads its messages
+  with `session overlay pull` (or `GET /<token>/.agterm/pull` when a headless Linux session serves it). A pull removes
+  nothing, so a reloaded page gets its history back. `pull --page ID` reads the same inbox from the command line.
 
 ### Removed
 

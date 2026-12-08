@@ -37,12 +37,34 @@ public final class HtmlPageOutcomes {
     private var pending: Set<UUID> = []
     private var drafts: [UUID: String] = [:]
     private var sends: [UUID: (count: Int, last: String)] = [:]
+    private var inboxes: [UUID: PageInbox] = [:]
+    /// replicas are this Mac's ids for pages another Mac or a server opened, whose inbox is that origin's.
+    private var replicas: Set<UUID> = []
+    /// bridgeless are pages with no control bridge (a URL, picture, document or other file), which nothing can read
+    /// an inbox from; a page a headless origin serves opens here as a URL, and its inbox is on that origin.
+    private var bridgeless: Set<UUID> = []
     private var finished: [(id: UUID, outcome: ControlHtmlPageOutcome)] = []
 
     init() {}
 
-    func register(_ id: UUID) {
+    /// register waits for page `id`'s outcome; a `replica` is this Mac's id for a page another Mac or a server opened,
+    /// and only a `bridged` page keeps an inbox.
+    func register(_ id: UUID, replica: Bool = false, bridged: Bool = true) {
         pending.insert(id)
+        if replica { replicas.insert(id) }
+        if !bridged { bridgeless.insert(id) }
+    }
+
+    /// hasInbox is whether pending page `id` keeps an inbox here: neither a replica nor a page without a bridge.
+    private func hasInbox(_ id: UUID) -> Bool {
+        !replicas.contains(id) && !bridgeless.contains(id)
+    }
+
+    /// inboxFailure is why page `id`'s inbox cannot be used here, nil when it can or the page is not waiting.
+    func inboxFailure(_ id: UUID) -> PageInboxFailure? {
+        guard pending.contains(id) else { return nil }
+        if replicas.contains(id) { return .replica }
+        return bridgeless.contains(id) ? .noBridge : nil
     }
 
     /// submit answers a pending page; false when it is not waiting, so the first answer stands.
@@ -64,6 +86,43 @@ public final class HtmlPageOutcomes {
         guard pending.contains(id) else { return false }
         sends[id] = ((sends[id]?.count ?? 0) + 1, value)
         return true
+    }
+
+    /// push queues `value` in a pending page's inbox and answers its seq; refused when the page is not waiting.
+    @discardableResult func push(_ id: UUID, value: String) -> Result<Int, PageInboxFailure> {
+        guard pending.contains(id) else { return .failure(.unknownPage) }
+        if let failure = inboxFailure(id) { return .failure(failure) }
+        return inboxes[id, default: PageInbox()].push(value)
+    }
+
+    /// pull reads a pending page's inbox after `after`, nil when the page is not waiting or keeps no inbox here.
+    func pull(_ id: UUID, after: Int) -> ControlPageInbox? {
+        guard pending.contains(id), hasInbox(id) else { return nil }
+        return (inboxes[id] ?? PageInbox()).pull(after: after)
+    }
+
+    /// pushResponse is the `session.overlay.push` reply for page `id`: the page and the value's seq.
+    func pushResponse(for id: UUID, value: String) -> ControlResponse {
+        switch push(id, value: value) {
+        case .failure(let failure): return ControlResponse(ok: false, error: failure.message)
+        case .success(let seq):
+            var result = ControlResult(pageID: id.uuidString)
+            result.seq = seq
+            return ControlResponse(ok: true, result: result)
+        }
+    }
+
+    /// pullResponse is the `session.overlay.pull --page` reply for page `id`.
+    func pullResponse(for id: UUID, after: Int) -> ControlResponse {
+        switch inboxFailure(id) {
+        case .replica: return ControlResponse(ok: false, error: OverlayHtmlError.replicaPull)
+        case .noBridge: return ControlResponse(ok: false, error: OverlayHtmlError.pullNoBridge)
+        default: break
+        }
+        guard let inbox = pull(id, after: after) else { return ControlResponse(ok: false, error: OverlayHtmlError.unknownPage) }
+        var result = ControlResult()
+        result.pageInbox = inbox
+        return ControlResponse(ok: true, result: result)
     }
 
     func dismiss(_ id: UUID, draft: String? = nil) {
@@ -97,6 +156,9 @@ public final class HtmlPageOutcomes {
         guard pending.remove(id) != nil else { return false }
         drafts[id] = nil
         sends[id] = nil
+        inboxes[id] = nil
+        replicas.remove(id)
+        bridgeless.remove(id)
         finished.append((id, outcome))
         if finished.count > Self.retainedLimit { finished.removeFirst(finished.count - Self.retainedLimit) }
         return true

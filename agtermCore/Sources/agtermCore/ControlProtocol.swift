@@ -95,6 +95,8 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case sessionOverlaySubmit = "session.overlay.submit"
     case sessionOverlayDraft = "session.overlay.draft"
     case sessionOverlaySend = "session.overlay.send"
+    case sessionOverlayPush = "session.overlay.push"
+    case sessionOverlayPull = "session.overlay.pull"
     case sessionOverlayCopy = "session.overlay.copy"
     case sessionOverlayText = "session.overlay.text"
     case sessionOverlayHide = "session.overlay.hide"
@@ -900,6 +902,10 @@ public struct ControlResult: Codable, Sendable, Equatable {
     public var pageID: String?
     /// A page's selector outcome for `session.overlay.result --page`.
     public var pageOutcome: ControlHtmlPageOutcome?
+    /// A page's inbox after the cursor, for `session.overlay.pull` (fork only).
+    public var pageInbox: ControlPageInbox?
+    /// The number `session.overlay.push` gave the value it queued, counting from 1 per page (fork only).
+    public var seq: Int?
     /// restart is what `session.restart` replaced: the pane's stable id and its shell before and after.
     public var restart: ControlRestartReceipt?
     /// The mirrors `rebased.mirror.list` found or `rebased.mirror.prune` removed and kept (fork only).

@@ -30,6 +30,34 @@ struct AppStoreReplicaPageTests {
                          pane: pane, sizePercent: size, points: points, follow: follow)
     }
 
+    // the page's own bridge reaches the origin's inbox; this Mac's id for the page has none to fill or read
+    @Test func pushAndPullByAViewersReplicaPageIdAreRefused() throws {
+        let store = makeStore()
+        let ws = store.addWorkspace(name: "work")
+        let row = try store.addReplicaPageRoot(toWorkspace: ws.id, host: "buildbox", name: nil, page: page(), select: false).get()
+        let shown = try #require(row.htmlOverlay)
+        let outcomes = HtmlPageOutcomes.shared
+
+        #expect(outcomes.push(shown.id, value: "lost") == .failure(.replica))
+        #expect(outcomes.pushResponse(for: shown.id, value: "lost")
+            == ControlResponse(ok: false, error: "push on the Mac that opened the page"))
+        #expect(outcomes.pullResponse(for: shown.id, after: 0) == ControlResponse(ok: false, error: OverlayHtmlError.replicaPull))
+        #expect(outcomes.outcome(for: shown.id)?.outcome == .pending)
+    }
+
+    // a replica in a pane is never registered here, so its id is unknown: nothing answers ok and is lost
+    @Test func pushAndPullByAnInPaneReplicaIdAreUnknown() throws {
+        let (store, session) = try attached(split: false)
+        #expect(store.presentReplicaPage(page(), forSession: session.id) == nil)
+        let shown = try #require(store.session(withID: session.id)?.htmlOverlay)
+        #expect(shown.replicaOf == Self.origin)
+
+        #expect(HtmlPageOutcomes.shared.pushResponse(for: shown.id, value: "lost")
+            == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
+        #expect(HtmlPageOutcomes.shared.pullResponse(for: shown.id, after: 0)
+            == ControlResponse(ok: false, error: OverlayHtmlError.unknownPage))
+    }
+
     // closing a viewer's page companion closed its row, whose release closed its page, which closed the row again
     @Test func aReplicaPageCompanionClosesOnceWithItsPage() throws {
         let (store, parent) = try attached(split: false)

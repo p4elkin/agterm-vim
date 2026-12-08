@@ -99,7 +99,8 @@ extension AppStore {
         slot.presenterSized = reserved != size
         session.remoteOverlays.reserve(slot)
         clearOverlayExitCode(pane, in: session)
-        HtmlPageOutcomes.shared.register(overlay.id)
+        // the viewer bridges the replica of a file page only, the same rule as a page shown here
+        HtmlPageOutcomes.shared.register(overlay.id, bridged: overlay.source.bridged(linked: false))
         scheduleTreeChanged()
         if let owner { sendPageRequest(request, job: slot.job, owner: owner, in: session) }
         return .opened

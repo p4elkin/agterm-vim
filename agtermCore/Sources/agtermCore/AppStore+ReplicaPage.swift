@@ -98,7 +98,7 @@ extension AppStore {
     public func showCatalogPage(_ page: PresentationPage, inRow rowID: UUID) -> String? {
         guard let overlay = Self.replicaOverlay(page) else { return "the page cannot be shown here" }
         if let failure = openCatalogPage(overlay, inRow: rowID, backgroundColor: page.backgroundColor) { return failure }
-        HtmlPageOutcomes.shared.register(overlay.id)
+        HtmlPageOutcomes.shared.register(overlay.id, replica: true)
         return nil
     }
 
@@ -151,7 +151,7 @@ extension AppStore {
             return .failure(.init(failure.message(pane: nil)))
         }
         // its outcome is the other Mac's, copied in when that Mac ends the page; a close here dismisses it
-        HtmlPageOutcomes.shared.register(overlay.id)
+        HtmlPageOutcomes.shared.register(overlay.id, replica: true)
         return .success(row)
     }
 

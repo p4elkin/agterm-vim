@@ -31,7 +31,8 @@ struct ForwardPolicyTests {
         "notify", "session.status", "session.context", "session.seen", "session.new", "session.mark",
         "session.close", "session.rename", "zmx.kill", "session.split", "session.split.close", "session.swap",
         "session.text", "session.type", "session.hud.open", "session.hud.update", "session.hud.close",
-        "ask.open", "ask.result", "ask.cancel", "session.overlay.job.run", "session.terminate",
+        "ask.open", "ask.result", "ask.cancel", "session.overlay.job.run", "session.terminate", "session.overlay.push",
+        "session.overlay.pull",
     ]
     static let forwarded: Set<String> = [
         "session.overlay.reload", "session.overlay.navigate", "session.overlay.submit", "session.overlay.draft", "session.overlay.send",
@@ -51,6 +52,17 @@ struct ForwardPolicyTests {
     @Test func sendIsForwardedWhetherOrNotAJobIsHeld() {
         for holdsJob in [false, true] {
             #expect(ForwardPolicy.route(ControlRequest(cmd: .sessionOverlaySend, args: ControlArgs(value: "")), holdsJob: holdsJob) == .forwarded)
+        }
+    }
+
+    // the origin keeps a served page's inbox, so neither form of a pull reaches the Mac
+    @Test func pushAndPullAreServed() {
+        for holdsJob in [false, true] {
+            let push = ControlRequest(cmd: .sessionOverlayPush, args: ControlArgs(value: "", page: UUID().uuidString))
+            #expect(ForwardPolicy.route(push, holdsJob: holdsJob) == .served)
+            #expect(ForwardPolicy.route(ControlRequest(cmd: .sessionOverlayPull), holdsJob: holdsJob) == .served)
+            #expect(ForwardPolicy.route(ControlRequest(cmd: .sessionOverlayPull, args: ControlArgs(page: UUID().uuidString)),
+                                        holdsJob: holdsJob) == .served)
         }
     }
 

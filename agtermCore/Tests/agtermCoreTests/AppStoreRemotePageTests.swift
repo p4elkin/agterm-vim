@@ -148,6 +148,28 @@ struct AppStoreRemotePageTests {
         #expect(session.remoteOverlays.slot(.right)?.page?.overlay.id == page.id)
     }
 
+    @Test func pullFromARemoteOverlayPageReadsItsPageIdInbox() throws {
+        let (session, _) = try origin(split: true)
+        let page = file()
+        #expect(open(session, page, pane: .right) == .opened)
+        #expect(HtmlPageOutcomes.shared.push(page.id, value: "answer") == .success(1))
+
+        let pulled = store.pullHtmlOverlay(session.id, pane: .right, after: 0)
+
+        #expect(pulled == .success(ControlPageInbox(messages: [ControlPageInboxMessage(seq: 1, value: "answer")], last: 1, newest: 1)))
+        #expect(store.pullHtmlOverlay(session.id, pane: .left, after: 0) == .failure(.noOverlay))
+    }
+
+    // a URL this origin shows on another Mac has no bridge there either, so its page id has no inbox
+    @Test func aRemoteUrlPageHasNoInbox() throws {
+        let (session, _) = try origin(split: true)
+        let page = try url("https://example.com/status")
+        #expect(open(session, page, pane: .right) == .opened)
+
+        #expect(HtmlPageOutcomes.shared.push(page.id, value: "lost") == .failure(.noBridge))
+        #expect(store.pullHtmlOverlay(session.id, pane: .right, after: 0) == .failure(.noBridge))
+    }
+
     @Test func anAcceptingPageIsOfferedWithItsOptionAndAnOrdinaryOneWithout() throws {
         let (session, _) = try origin(split: true)
         #expect(open(session, accepting(), pane: .left) == .opened)

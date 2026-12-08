@@ -1,3 +1,4 @@
+import agtermCore
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -138,6 +139,8 @@ public final class PageServer: @unchecked Sendable {
     static let draftEndpoint = "/.agterm/draft"
     /// What a served page posts its full notes snapshot to, as often as it likes, while it stays open.
     static let sendEndpoint = "/.agterm/send"
+    /// What a served page reads its inbox from, `?after=N` the last seq it has; matched before the served files.
+    static let pullEndpoint = "/.agterm/pull"
     static let bodyLimit = 4 * 1024 * 1024
 
     static func response(to request: Request, body: Data, pages: HeadlessPages) -> Data {
@@ -146,6 +149,7 @@ public final class PageServer: @unchecked Sendable {
         guard method == "GET" || method == "HEAD" else {
             return status(405, "Method Not Allowed", extra: "Allow: GET, HEAD, POST\r\n")
         }
+        if let pulled = pull(request.path, pages: pages, head: method == "HEAD") { return pulled }
         guard let file = pages.file(forPath: request.path),
               let size = (try? FileManager.default.attributesOfItem(atPath: file))?[.size] as? Int, size <= fileLimit,
               let body = try? Data(contentsOf: URL(fileURLWithPath: file)) else {
@@ -175,6 +179,25 @@ public final class PageServer: @unchecked Sendable {
         case .unknownPage: return status(404, "Not Found")
         case .alreadySubmitted: return status(409, "Conflict")
         }
+    }
+
+    /// `/<token>/.agterm/pull[?after=N]`: the page's inbox as the `session.overlay.pull` answer, 400 for a bad `after`,
+    /// 404 for an unknown, unbound or ended token. Nil for any other path, which is a file.
+    static func pull(_ path: String, pages: HeadlessPages, head: Bool) -> Data? {
+        let bare = path.prefix { $0 != "?" && $0 != "#" }
+        let parts = bare.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].isEmpty, let slash = parts[1].firstIndex(of: "/"),
+              parts[1][slash...] == pullEndpoint else { return nil }
+        let query = URLComponents(string: path)?.queryItems?.first { $0.name == "after" }?.value
+        guard let after = PageInbox.cursor(query) else { return status(400, "Bad Request") }
+        guard let inbox = pages.pull(token: String(parts[1][..<slash]), after: after) else { return status(404, "Not Found") }
+        var result = ControlResult()
+        result.pageInbox = inbox
+        let body = (try? JSONEncoder().encode(result)) ?? Data()
+        var out = Data(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n"
+            + commonHeaders + "\r\n").utf8)
+        if !head { out.append(body) }
+        return out
     }
 
     private static let commonHeaders = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"

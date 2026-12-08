@@ -1709,6 +1709,34 @@ error keeps those names for compatibility.
   posts to `/<token>/.agterm/send` instead. Errors `no overlay`, `the overlay is not an html page`, and for a page shown
   for another Mac `send on the Mac that opened the page`; a headless origin whose presenting Mac predates the command
   refuses it as `the presenting Mac is too old for it`.
+- `session overlay push --page ID --value TEXT` (fork only) — queue a message for the open page `ID`
+  (`session.overlay.push`) and print its seq (`seq 3`; `--json`: `result.pageID`, `result.seq`), counting from 1 per
+  page. TEXT is at most 64 KiB measured JSON-escaped: `"`, `\` and `/` count 2 bytes, each control character below
+  U+0020 counts 6, every other character its UTF-8 bytes. In Python:
+  `sum(2 if c in '"\\/' else 6 if c < ' ' else len(c.encode()) for c in text)`. For a `json.dumps` line (ASCII, no raw
+  control characters) that is `len(json.dumps(line)) - 2 + line.count('/')`. The page keeps its newest 200 messages
+  and at most 2 MiB, measured the same way; its end drops them. Errors `no such page` (unknown or ended),
+  `invalid page id`, `session.overlay.push value is over 64 KiB once JSON-escaped`, and
+  `session.overlay.push: this page has no bridge to read it` for any page but an HTML file page (`--url`, image,
+  markdown, text, document, PDF). For a page another Mac or a server opened, this Mac's id answers
+  `push on the Mac that opened the page` when the page fills a page row here and `no such page` when it is shown in a
+  session's overlay slot. On a headless row it reaches only a page that origin serves; the presenting Mac refuses its
+  own id for that page as having no bridge.
+- `session overlay pull [--after N] [--pane left|right] [--target] [--window W] | --page ID [--after N]` (fork only) —
+  print the page's inbox after seq N (0 or omitted: the whole kept history) as JSON (`session.overlay.pull`):
+  `{"messages": [{"seq": 2, "value": "…"}], "last": 2, "newest": 2}`, oldest first. One answer carries at most
+  120 KiB, each message's measured value plus 32 bytes. A `last` below `newest` means more is waiting: pull again
+  after `last`. Nothing is removed. Only that plain CLI output is the bare inbox: the page's bridge reply, the
+  `GET` reply and `--json` all nest it under `pageInbox` (`{"id": …, "pageInbox": {"messages": …}}` from the bridge,
+  `{"pageInbox": {…}}` over HTTP, `result.pageInbox` with `--json`). A page calls it through its bridge with no
+  address and `after` as a string (`{"cmd":"session.overlay.pull","args":{"after":"4"}}`); a page served by a headless
+  origin reads `GET /<token>/.agterm/pull?after=N` instead (400 for a bad `after`, 404 for an unknown, unbound,
+  submitted or ended page). `--page` is the CLI read-back for a push; on a headless row it is the only form, and the
+  slot form answers `session.overlay.pull on a headless row reads a served page by id: pull --page <id>`. Errors
+  `no such page`, `no overlay`, `the overlay is not an html page`, `session.overlay.pull: this page has no bridge to
+  read it` for any page but an HTML file page, and `pull on the Mac that opened the page` for a page shown for another
+  Mac by its slot, or by this Mac's id when the page fills a page row (a slot replica's id answers `no such page`);
+  `--page cannot be combined with --pane`.
 - `session overlay result [--pane left|right] [--target] [--window W]` — returns `result.exitCode` once
   the overlay has closed. Errors `overlay still running` while up, `no overlay result` if none ran.
   `--pane` reads that pane's overlay; omit it for the session-wide one. A HUD runs the app's own painter,

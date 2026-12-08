@@ -280,7 +280,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.pageID = overlay.id
         // a Force Click preview loads a link without the browser prompt a file from terminal output must go through
         webView.allowsLinkPreview = [.file, .url].contains(overlay.source.kind)
-        if overlay.acceptFiles, Self.bridged(overlay.source, linked: replica != nil) {
+        if overlay.acceptFiles, overlay.source.bridged(linked: replica != nil) {
             webView.fileDrop = HtmlOverlayFileDrop(pageID: overlay.id, store: store, viaOrigin: replica != nil)
         }
         // WKWebView has no public switch for a transparent canvas; this key lets an unstyled page show the
@@ -433,20 +433,10 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private var styled: Bool { Self.styled(overlay.source, linked: replica != nil) }
-    private var bridged: Bool { Self.bridged(overlay.source, linked: replica != nil) }
+    private var bridged: Bool { overlay.source.bridged(linked: replica != nil) }
 
     private static func styled(_ source: HtmlSource, linked: Bool) -> Bool {
-        [.markdown, .text, .document].contains(source.kind) || bridged(source, linked: linked)
-    }
-
-    // only a page its author wrote drives the control API; a markdown, text or clicked HTML file comes from untrusted output
-    private static func bridged(_ source: HtmlSource, linked: Bool) -> Bool {
-        switch source {
-        case .file: return true
-        case .replica(_, .html): return linked
-        case .replica: return false
-        case .url, .image, .markdown, .text, .document, .pdf, .unreadable: return false
-        }
+        [.markdown, .text, .document].contains(source.kind) || source.bridged(linked: linked)
     }
 
     /// apply takes the model's latest value and reloads when its revision moved. It also finishes a close

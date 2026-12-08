@@ -145,6 +145,18 @@ public extension ControlActions {
         HtmlPageOutcomes.shared.response(for: pageID)
     }
 
+    func pushHtmlPage(_ pageID: UUID, value: String) -> ControlResponse {
+        HtmlPageOutcomes.shared.pushResponse(for: pageID, value: value)
+    }
+
+    func pullHtmlPage(_ pageID: UUID, after: Int) -> ControlResponse {
+        HtmlPageOutcomes.shared.pullResponse(for: pageID, after: after)
+    }
+
+    func pullSessionOverlay(_: String?, window _: String?, pane _: OverlayPane?, after _: Int) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("session.overlay.pull"))
+    }
+
     func openAsk(_: PendingAsk, target _: String?, window _: String?,
                  placement _: ControlAskPlacement, follow _: Bool) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("ask.open"))

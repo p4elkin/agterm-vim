@@ -10,6 +10,8 @@ public enum HtmlOverlayCommandFailure: Error, Equatable, Sendable {
     case unknownSession, noOverlay, notHtml
     /// replica: the page is shown here for another Mac, whose ledger alone takes its answer.
     case replica
+    /// noBridge: the page has no control bridge, so it keeps no inbox to read.
+    case noBridge
     /// pinned: the page failed in a way a reload cannot fix; carries that failure.
     case pinned(String)
 }
@@ -34,6 +36,7 @@ extension HtmlOverlayCommandFailure {
         case .noOverlay: return OverlayHtmlError.noOverlay
         case .notHtml: return OverlayHtmlError.notHtml
         case .replica: return OverlayHtmlError.replicaSubmit
+        case .noBridge: return OverlayHtmlError.pullNoBridge
         case .pinned(let failure): return failure
         }
     }
@@ -44,6 +47,7 @@ extension HtmlOverlayCommandFailure {
         switch command {
         case .sessionOverlaySend: return OverlayHtmlError.replicaSend
         case .sessionOverlayDraft: return OverlayHtmlError.replicaDraft
+        case .sessionOverlayPull: return OverlayHtmlError.replicaPull
         default: return message
         }
     }
@@ -159,7 +163,7 @@ extension AppStore {
         if pageBelongsRemote(session, pane: pane) { return .presenter }
         if let failure = placeHtmlOverlay(overlay, in: session, pane: pane, sizePercent: sizePercent, points: points,
                                           backgroundColor: backgroundColor) { return failure }
-        if overlay.replicaOf == nil { HtmlPageOutcomes.shared.register(overlay.id) }
+        if overlay.replicaOf == nil { HtmlPageOutcomes.shared.register(overlay.id, bridged: overlay.source.bridged(linked: false)) }
         return nil
     }
 
@@ -223,20 +227,33 @@ extension AppStore {
         keepPageValue(sessionID, pane: pane) { HtmlPageOutcomes.shared.send($0, value: value) }
     }
 
+    /// pullHtmlOverlay reads the inbox of the page in the slot `pane` addresses after `after`; a page this origin shows
+    /// on another Mac reads it under its own page id, the one `session.overlay.push --page` fills.
+    public func pullHtmlOverlay(_ sessionID: UUID, pane: OverlayPane?, after: Int) -> Result<ControlPageInbox, HtmlOverlayCommandFailure> {
+        ownPageID(sessionID, pane: pane).flatMap { id -> Result<ControlPageInbox, HtmlOverlayCommandFailure> in
+            if HtmlPageOutcomes.shared.inboxFailure(id) == .noBridge { return .failure(.noBridge) }
+            return .success(HtmlPageOutcomes.shared.pull(id, after: after) ?? PageInbox().pull(after: after))
+        }
+    }
+
     /// A page this origin shows on another Mac keeps the value under its own page id, the one `result --page` reads.
     private func keepPageValue(_ sessionID: UUID, pane: OverlayPane?, _ keep: (UUID) -> Bool) -> HtmlOverlayCommandFailure? {
-        if let page = session(withID: sessionID)?.remoteOverlays.slot(pane)?.page {
-            _ = keep(page.overlay.id)
+        switch ownPageID(sessionID, pane: pane) {
+        case .success(let id):
+            _ = keep(id)
             return nil
-        }
-        let page: HtmlOverlay
-        switch htmlOverlay(sessionID, pane: pane) {
-        case .success(let found): page = found
         case .failure(let failure): return failure
         }
-        if page.replicaOf != nil { return .replica }
-        _ = keep(page.id)
-        return nil
+    }
+
+    /// ownPageID is the id this Mac's page store keeps the page in the slot `pane` addresses under: a page this origin
+    /// shows on another Mac by its own id, a local page by its id. A page shown here for another Mac is refused: its
+    /// values live on that Mac.
+    private func ownPageID(_ sessionID: UUID, pane: OverlayPane?) -> Result<UUID, HtmlOverlayCommandFailure> {
+        if let page = session(withID: sessionID)?.remoteOverlays.slot(pane)?.page { return .success(page.overlay.id) }
+        return htmlOverlay(sessionID, pane: pane).flatMap { page -> Result<UUID, HtmlOverlayCommandFailure> in
+            page.replicaOf == nil ? .success(page.id) : .failure(.replica)
+        }
     }
 
     /// htmlOverlayCommandFailure is why the slot `pane` addresses cannot take a page command, nil when it

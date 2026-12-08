@@ -230,8 +230,9 @@ struct HeadlessPagesTests {
 
         pages.forget(token: forgotten)
         pages.forget(session: session)
-        pages.dropSent(page: "ended")
-        for _ in 0..<(HeadlessPages.limit - 1) { _ = pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()) }
+        pages.markEnded(page: "ended")
+        // the ended page goes first, then the oldest open one
+        for _ in 0..<HeadlessPages.limit { _ = pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()) }
 
         #expect(pages.sent(page: "forgotten") == nil)
         #expect(pages.sent(page: "closed") == nil)
@@ -277,6 +278,56 @@ struct HeadlessPagesTests {
 
         #expect(pages.send(token: token, value: "late") == .alreadySubmitted)
         #expect(pages.sent(page: "page-1") == nil)
+    }
+
+    @Test func pushByPageIdPullByToken() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let bound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let other = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let unbound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: bound, page: "page-1")
+        pages.bind(token: other, page: "page-2")
+
+        #expect(pages.push(page: "page-1", value: "a") == .success(1))
+        #expect(pages.push(page: "page-1", value: "b") == .success(2))
+        #expect(pages.push(page: "page-2", value: "c") == .success(1))
+        #expect(pages.push(page: "page-3", value: "x") == .failure(.unknownPage))
+        #expect(pages.push(page: "page-1", value: String(repeating: "x", count: PageInbox.valueBytes + 1)) == .failure(.tooLarge))
+
+        #expect(pages.pull(token: bound, after: 1)
+            == ControlPageInbox(messages: [ControlPageInboxMessage(seq: 2, value: "b")], last: 2, newest: 2))
+        #expect(pages.pull(page: "page-2", after: 0)?.messages == [ControlPageInboxMessage(seq: 1, value: "c")])
+        #expect(pages.pull(token: unbound, after: 0) == nil)
+        #expect(pages.pull(token: "nope", after: 0) == nil)
+        for _ in 0..<PageInbox.keptMessages { _ = pages.push(page: "page-2", value: "m") }
+        #expect(pages.pull(page: "page-2", after: 0)?.messages.first?.seq == 2)
+
+        #expect(pages.submit(token: bound, value: "done") == .recorded)
+        #expect(pages.push(page: "page-1", value: "late") == .failure(.unknownPage))
+        #expect(pages.pull(token: bound, after: 0) == nil)
+        pages.markEnded(page: "page-2")
+        #expect(pages.push(page: "page-2", value: "late") == .failure(.unknownPage))
+        #expect(pages.pull(page: "page-2", after: 0) == nil)
+    }
+
+    @Test func anEndedPageIsEvictedBeforeAnOpenOne() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let open = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let ended = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: open, page: "open")
+        pages.bind(token: ended, page: "ended")
+        #expect(pages.push(page: "open", value: "kept") == .success(1))
+        pages.markEnded(page: "ended")
+        for _ in 0..<(HeadlessPages.limit - 2) { _ = pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()) }
+
+        _ = pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID())
+
+        #expect(pages.count == HeadlessPages.limit)
+        #expect(pages.file(forPath: "/\(ended)/report.html") == nil)
+        #expect(pages.file(forPath: "/\(open)/report.html") != nil)
+        #expect(pages.pull(token: open, after: 0)?.messages == [ControlPageInboxMessage(seq: 1, value: "kept")])
     }
 
     @Test func aSubmittedPageLeavesNoPlaceInTheDraftLimit() throws {
@@ -398,6 +449,64 @@ struct HeadlessPagesTests {
         #expect(pages.submit(token: bound, value: "final") == .recorded)
         #expect(try fetch(server.port, "POST /\(bound)/.agterm/send HTTP/1.1\r\nContent-Length: 1\r\n\r\nx")
             .hasPrefix("HTTP/1.1 409 Conflict\r\n"))
+    }
+
+    private func inbox(_ reply: String) throws -> ControlPageInbox? {
+        let body = try #require(reply.components(separatedBy: "\r\n\r\n").last)
+        return try JSONDecoder().decode(ControlResult.self, from: Data(body.utf8)).pageInbox
+    }
+
+    @Test func getPullAnswersJsonAfterTheCursor() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let server = PageServer(pages: pages, host: "127.0.0.1", port: 0)
+        defer { server.stop() }
+        let bound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: bound, page: "page-1")
+        _ = pages.push(page: "page-1", value: "a")
+        _ = pages.push(page: "page-1", value: "b")
+        #expect(server.ensureListening() == nil)
+
+        let after = try fetch(server.port, "GET /\(bound)/.agterm/pull?after=1 HTTP/1.1\r\nHost: x\r\n\r\n")
+        #expect(after.hasPrefix("HTTP/1.1 200 OK\r\n"))
+        #expect(after.contains("Content-Type: application/json\r\n"))
+        #expect(try inbox(after) == ControlPageInbox(messages: [ControlPageInboxMessage(seq: 2, value: "b")], last: 2, newest: 2))
+        #expect(try inbox(try fetch(server.port, "GET /\(bound)/.agterm/pull HTTP/1.1\r\n\r\n"))?.messages.map(\.seq) == [1, 2])
+        #expect(try fetch(server.port, "GET /\(bound)/.agterm/pull?after=-1 HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 400 Bad Request\r\n"))
+        #expect(try fetch(server.port, "GET /\(bound)/.agterm/pull?after=x HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 400 Bad Request\r\n"))
+    }
+
+    @Test func getPullUnknownTokenIs404() throws {
+        let folder = try Folder()
+        let pages = HeadlessPages()
+        let server = PageServer(pages: pages, host: "127.0.0.1", port: 0)
+        defer { server.stop() }
+        let unbound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        #expect(server.ensureListening() == nil)
+
+        #expect(try fetch(server.port, "GET /\(unbound)/.agterm/pull HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 404 Not Found\r\n"))
+        #expect(try fetch(server.port, "GET /nope/.agterm/pull?after=0 HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 404 Not Found\r\n"))
+    }
+
+    @Test func getPullIsMatchedBeforeFiles() throws {
+        let folder = try Folder()
+        try FileManager.default.createDirectory(at: folder.root.appendingPathComponent(".agterm"), withIntermediateDirectories: true)
+        try "secret".write(to: folder.root.appendingPathComponent(".agterm/pull"), atomically: true, encoding: .utf8)
+        let pages = HeadlessPages()
+        let server = PageServer(pages: pages, host: "127.0.0.1", port: 0)
+        defer { server.stop() }
+        let bound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        let unbound = try token(pages.publish(file: folder.path + "/report.html", grantRoot: nil, session: UUID()))
+        pages.bind(token: bound, page: "page-1")
+        #expect(server.ensureListening() == nil)
+
+        let served = try fetch(server.port, "GET /\(bound)/.agterm/pull HTTP/1.1\r\n\r\n")
+        #expect(served.hasPrefix("HTTP/1.1 200 OK\r\n"))
+        #expect(!served.contains("secret"))
+        #expect(try inbox(served) == ControlPageInbox(messages: [], last: 0, newest: 0))
+        let refused = try fetch(server.port, "GET /\(unbound)/.agterm/pull HTTP/1.1\r\n\r\n")
+        #expect(refused.hasPrefix("HTTP/1.1 404 Not Found\r\n"))
+        #expect(!refused.contains("secret"))
     }
 
     @Test func aPostWithoutALengthHasAnEmptyBodyAndATransferEncodingIsRefused() throws {

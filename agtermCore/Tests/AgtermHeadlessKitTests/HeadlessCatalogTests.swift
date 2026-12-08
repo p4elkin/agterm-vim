@@ -14,7 +14,7 @@ struct HeadlessCatalogTests {
         "session.close", "session.rename", "zmx.kill", "session.split", "session.split.close", "session.swap", "session.text",
         "session.type",
         "session.hud.open", "session.hud.update", "session.hud.close", "ask.open", "ask.result", "ask.cancel",
-        "session.overlay.job.run",
+        "session.overlay.job.run", "session.overlay.push", "session.overlay.pull",
     ])
     func phaseOneCommandsAreServed(_ name: String) throws {
         let command = try #require(Command(rawValue: name))

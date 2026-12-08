@@ -50,6 +50,7 @@ public final class HeadlessActions: ControlActions {
         if request.cmd == .sessionOverlayResult, let page = request.args?.page,
            let value = headless.pages.submittedValue(page: page) {
             headless.forwarder.markEnded(page: page)
+            headless.pages.markEnded(page: page)
             return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
                                                                                                        value: value)))
         }
@@ -68,11 +69,11 @@ public final class HeadlessActions: ControlActions {
 
     /// A served page's result carries what it posted here, which the Mac never saw: a pending one its sends, and a
     /// dismissed one its draft. A submit can land while the poll is forwarded, and wins over the Mac's answer;
-    /// otherwise a value the Mac answered with stands. Any end drops the sends.
+    /// otherwise a value the Mac answered with stands. Any end drops the sends and the inbox, and ends the page.
     private func withPageValues(_ response: ControlResponse, for request: ControlRequest) -> ControlResponse {
         guard request.cmd == .sessionOverlayResult, let page = request.args?.page,
               let outcome = response.result?.pageOutcome else { return response }
-        if outcome.outcome != .pending { headless.pages.dropSent(page: page) }
+        if outcome.outcome != .pending { headless.pages.markEnded(page: page) }
         if outcome.outcome != .submitted, let value = headless.pages.submittedValue(page: page) {
             headless.forwarder.markEnded(page: page)
             return ControlResponse(ok: true, result: ControlResult(pageOutcome: ControlHtmlPageOutcome(pageID: page, outcome: .submitted,
@@ -678,6 +679,31 @@ public final class HeadlessActions: ControlActions {
     }
     public func sendSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, value: String) -> ControlResponse {
         refuse(.sessionOverlaySend)
+    }
+    /// A served page's inbox is here, but the origin records no pane for the page it serves, so only `--page` reads it;
+    /// the Mac shows it as a `--url` page, which keeps no inbox, so nothing is forwarded either.
+    public func pullSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?, after: Int) -> ControlResponse {
+        ControlResponse(ok: false, error: OverlayHtmlError.headlessPullSlot)
+    }
+
+    /// A push reaches a page this origin serves; the Mac never sees it, so nothing is forwarded.
+    public func pushHtmlPage(_ pageID: UUID, value: String) -> ControlResponse {
+        switch headless.pages.push(page: pageID.uuidString, value: value) {
+        case .failure(let failure): return ControlResponse(ok: false, error: failure.message)
+        case .success(let seq):
+            var result = ControlResult(pageID: pageID.uuidString)
+            result.seq = seq
+            return ControlResponse(ok: true, result: result)
+        }
+    }
+
+    public func pullHtmlPage(_ pageID: UUID, after: Int) -> ControlResponse {
+        guard let inbox = headless.pages.pull(page: pageID.uuidString, after: after) else {
+            return ControlResponse(ok: false, error: OverlayHtmlError.unknownPage)
+        }
+        var result = ControlResult()
+        result.pageInbox = inbox
+        return ControlResponse(ok: true, result: result)
     }
 
     public func copySessionOverlaySelection(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {
