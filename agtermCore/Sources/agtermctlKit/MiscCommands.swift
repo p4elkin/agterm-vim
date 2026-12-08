@@ -658,7 +658,7 @@ struct ModalCommandRunner {
             throw ExitCode.failure
         }
         if noBlock {
-            output(try SocketClient.formatPickID(id))
+            output(try SocketClient.formatPickID(id, token: opened.response.result?.token))
             return
         }
         var pendingPolls = 0

@@ -54,8 +54,8 @@ public enum ForwardPolicy {
              .windowRemoteOpen, .windowRemoteDismiss, .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach,
              .sessionUndo, .sessionCompanionMove, .sessionCompanionPromote, .updateCheck:
             return .refused("no windows or UI")
-        // agterm-server's catalog stream; this origin has no catalog
-        case .catalogSubscribe, .catalogOp:
+        // agterm-server's catalog stream; this origin has no catalog, so no phone lists its sessions or answers its questions
+        case .catalogSubscribe, .catalogOp, .askAgent, .questionAnswer, .questionPresence:
             return .refused("an agterm-server feature")
         // a forwarded scratch would open a login shell on the Mac; the message bus addresses realized surfaces
         case .surfaceZoom, .surfaceCursor, .sessionScratch, .sessionLead, .msgSend, .msgRead, .msgAck:

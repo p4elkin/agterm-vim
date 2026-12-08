@@ -34,7 +34,7 @@ extension AppStore {
         // an expired ask is never shown: the caller holds it and its deadline ends it
         // a headless origin's own ask (`requireFollower` false) goes to the presenter when no pane lead routes it
         guard let hub = presentationHub, !ask.expired(at: Date()),
-              let owner = remoteRecipient(session, paneIdentity: paneIdentity)
+              let owner = remoteRecipient(session, paneIdentity: paneIdentity, for: .ask)
                 ?? (requireFollower ? nil : hub.presenter(of: session.id)) else { return .notPresented }
         let request = PresentationAsk(ask, pane: paneIdentity.map { .identity($0) }, owner: owner, offer: hub.newOffer(toOwner: owner))
         if let refusal = askOfferRefusal(request, hub: hub) { return refusal }
@@ -57,7 +57,7 @@ extension AppStore {
     @discardableResult
     public func offerPendingAsk(forSession id: UUID) -> Bool {
         guard let session = session(withID: id),
-              let owner = pendingRecipient(session, paneIdentity: session.askPaneIdentity) else { return false }
+              let owner = pendingRecipient(session, paneIdentity: session.askPaneIdentity, for: .ask) else { return false }
         return offerAsk(forSession: id, to: owner)
     }
 
@@ -66,7 +66,7 @@ extension AppStore {
     @discardableResult
     public func offerAsk(forSession id: UUID, to owner: Int) -> Bool {
         guard let hub = presentationHub, let session = session(withID: id), let ask = session.askPending,
-              !session.askPresentedRemotely, !session.askReplica, takesHeldWork(owner), mayHandOver(ask.id, to: owner) else { return false }
+              !session.askPresentedRemotely, !session.askReplica, takesHeldAsk(owner), mayHandOver(ask.id, to: owner) else { return false }
         let request = PresentationAsk(ask, pane: session.askPaneIdentity.map { .identity($0) }, owner: owner,
                                       offer: hub.newOffer(toOwner: owner))
         guard askOfferRefusal(request, hub: hub) == nil else { return false }
@@ -81,7 +81,8 @@ extension AppStore {
     @discardableResult
     public func moveRemoteAsk(forSession id: UUID, to owner: Int) -> Bool {
         guard let hub = presentationHub, let session = session(withID: id), let ask = session.askPending,
-              let previous = session.askRemoteOwner, previous != owner, takesHeldWork(owner), mayHandOver(ask.id, to: owner)
+              let previous = session.askRemoteOwner, previous != owner,
+              takesHeldAsk(owner), mayHandOver(ask.id, to: owner)
         else { return false }
         let request = PresentationAsk(ask, pane: session.askPaneIdentity.map { .identity($0) }, owner: owner,
                                       offer: hub.newOffer(toOwner: owner))
@@ -99,7 +100,7 @@ extension AppStore {
     public func handGuiAskToViewer(_ controller: PickController, window: WindowInfo.ID, forSession id: UUID, to owner: Int) -> Bool {
         guard let hub = presentationHub, let session = session(withID: id), session.askPending == nil,
               let shown = controller.pendingAsk, shown.anchor?.sessionID == id, !shown.expired(at: Date()),
-              takesHeldWork(owner), mayHandOver(shown.id, to: owner) else { return false }
+              takesHeldAsk(owner), mayHandOver(shown.id, to: owner) else { return false }
         let identity = shown.anchor?.paneIdentity
         let ask = shown.anchored(at: nil)
         let request = PresentationAsk(ask, pane: identity.map { .identity($0) }, owner: owner, offer: hub.newOffer(toOwner: owner))
@@ -147,7 +148,7 @@ extension AppStore {
         session.takeAskBack()
     }
 
-    private func askOfferRefusal(_ request: PresentationAsk, hub: PresentationHub) -> RemoteAskOpening? {
+    func askOfferRefusal(_ request: PresentationAsk, hub: PresentationHub) -> RemoteAskOpening? {
         if request.needsFormSupport {
             guard hub.supports(PresentationHub.askFormKind, owner: request.owner) else { return .formUnsupported }
             guard request.fitsFrames() else { return .tooLarge }
@@ -158,7 +159,7 @@ extension AppStore {
         return nil
     }
 
-    private func handOver(_ request: PresentationAsk, in session: Session, hub: PresentationHub) {
+    func handOver(_ request: PresentationAsk, in session: Session, hub: PresentationHub) {
         RemoteAskOffers.shared.set(request.offer, ask: request.id)
         session.onRemoteAskEnded = { [weak hub, owner = request.owner] askID in
             RemoteAskOffers.shared.forget(ask: askID)

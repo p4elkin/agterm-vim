@@ -6,12 +6,12 @@ description: >
   read exit status; show HTML pages (taking dropped files), URLs or dev servers in an overlay/page row;
   post a HUD/caption/notification/sidebar activity line/progress bar; message panes; show a picker/question/input dialog; show images/markdown/code/JSONL/PDF; type
   into or restart a pane by id, copy selection, set clipboard, paste files/images, search scrollback; manage windows, font size,
-  theme; reload or edit the keymap, event hooks and agterm-scoped ghostty config; run a custom command or file renderer; read
+  theme; reload/edit the keymap, event hooks, agterm-scoped ghostty config; run a custom command/file renderer; read
   a closed window's screen; subscribe to status, notify, progress, lifecycle, selection,
   pane, tree and launch events; wait on agent status.
   Covers window/workspace/session addressing, session links, AGTERM_* variables,
-  another Mac's sessions/windows, agterm-server hosts, cookbook recipes, version/upgrades, diagnosing
-  problems, filing a bug or feature request.
+  other Macs' sessions/windows, agterm-server hosts, iPhone pairing, cookbook recipes, version/upgrades, troubleshooting,
+  filing bugs/feature requests.
 when_to_use: >
   Trigger on: agterm, agtermctl, AGTERM_SESSION_ID, and, from inside a session, plain requests such as
   split the pane, print a link that jumps to a session, use my own renderer or viewer for clicked files, close the overlay, hide the overlay for a moment, show a message over the session, show a question dialog, agtermctl ask,
@@ -37,7 +37,8 @@ when_to_use: >
   attach a session from another Mac, attach a remote session with all its companions, attach a remote session under a row here as its companion,
   start a new session on another Mac or server, open a remote window for my Linux server,
   run sessions on a Linux host with agterm-server, watch events or wait for a session on the agterm-server host,
-  install agterm-server on a Linux host, detach or reattach a remote session,
+  install agterm-server on a Linux host, pair my iPhone with this Mac or server, list or remove paired phones,
+  why my iPhone got or missed an alert, detach or reattach a remote session,
   copy this to the
   clipboard, paste a screenshot into Claude Code in a remote session, was agterm upgraded under the running app, check for an agterm update,
   upgrade agterm without losing sessions, check my keymap.conf for errors before reload, what recipes are there, the keymap editor will not open.
@@ -520,7 +521,7 @@ omitted when expanded).
   legacy left/right behavior. The GUI actions are ⌘D for vertical and ⌘⇧D for horizontal; either
   transposes a shown split of the other orientation. Hide keeps it alive; `close` destroys the pane and
   whatever runs in it.
-- `session lead [--pane left|right|scratch]`: for a session shared with another Mac, take the lead of a pane here
+- `session lead [--pane left|right|scratch | --pane-id ID]`: for a session shared with another Mac, take the lead of a pane here
   (what a key press or click on its "in use" cover does). `tree`'s `surfaces[].lead` reads `leader`/`follower`/
   `unowned`. On the Mac the session runs on, a covered pane still takes `session type`/`text`.
 - `session restart --pane-id ID [--command LINE]`: end one pane's shell and its foreground program, and start a
@@ -965,6 +966,11 @@ through; other connection settings belong in `~/.ssh/config` under a host alias,
 settings (no pty, stdin kept, plain session, no fork, no `RemoteCommand`) are the installer's and win
 over the config. The remote needs `tic` (ncurses) and says so when it is missing.
 
+**phone** — `phone pair`, `phone list`, `phone remove PHONE` — pair, list and remove the
+iPhones allowed to reach this host over ssh, in this user's `~/.ssh/authorized_keys`; `pair` prints a one-time QR code the
+iPhone app scans, and waits for it. `phone push` is the app's own call that files its alert registration. Local-only like
+`terminfo`, on a Mac or an agterm-server host (reference.md "phone").
+
 **update** — `agtermctl update check` — asks the app serving the socket's feed for a newer version with no alert,
 waits, and answers `agterm X is available on HOST; opening the update window`, `no update offered on HOST`, or
 `update window opened on HOST` for one already waiting; an unreadable feed is an error.
@@ -1279,6 +1285,10 @@ the read-back and what the server refuses. `session overlay open --page|--compan
 from a file on the host or a URL, which a Mac's remote window shows as a page row.
 `agtermctl server install HOST`, run on the Mac, installs or upgrades the server release matching that app's own
 bundle (reference.md "server").
+The agterm iPhone app is one more viewer of the same streams: paired with `phone pair`, it lists a host's sessions
+and leads one pane at a time; Claude's own questions in a pane nobody views wait on its list (`ask open --agent-question`).
+A session that turns `blocked` or holds a question for the phone, while nobody views its pane, alerts the phone once per
+wait (`HOST: SESSION needs you`) through agterm's push relay; `phone list --json` shows `push` per phone.
 The same `window remote open` also opens one window of another Mac in Live sessions mode (`--origin-window W`
 picks it when that Mac has several); reference.md "remote server" says what differs from agterm-server.
 

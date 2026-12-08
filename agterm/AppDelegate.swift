@@ -495,6 +495,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actions?.cancelAllPendingModals()
         RebasedHost.shared.saveBeforeQuit()
         RebasedHost.shared.releaseAllBeforeQuit()
+        // an Add Phone sheet's code would otherwise stay a working login until it expires
+        LiveInvites.shared.revokeAll()
         controlServer?.stop()
         customCommandRunner?.stop()
         TerminalInputSource.shared.stop()

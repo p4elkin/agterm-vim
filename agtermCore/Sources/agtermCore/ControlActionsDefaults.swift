@@ -162,6 +162,11 @@ public extension ControlActions {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("ask.open"))
     }
 
+    func openAgentAsk(_: PendingAsk, target _: String?, window _: String?,
+                      placement _: ControlAskPlacement, token _: String?) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("ask.agent"))
+    }
+
     func askResult(_: String, window _: String?) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("ask.result"))
     }
@@ -269,6 +274,8 @@ public extension ControlActions {
     static func remoteWindowOnly(_ command: String) -> ControlResponse {
         ControlResponse(ok: false, error: "\(command) acts only on a remote window")
     }
+
+    var heldQuestions: HeldQuestions? { nil }
 
     func catalogOperation(_: String, sent _: CatalogPosition?, window _: String?) -> ControlResponse {
         ControlResponse(ok: false, error: "catalog.op is not served by this agterm")
@@ -381,6 +388,10 @@ public extension ControlActions {
 
     func takeSessionLead(_: String?, window _: String?, pane _: StatusPane?) -> ControlResponse {
         ControlResponse(ok: false, error: "session.lead is not supported by this host")
+    }
+
+    func takeSessionLead(_: String?, window _: String?, identity _: UUID) -> ControlResponse {
+        ControlResponse(ok: false, error: "session.lead by pane identity is not supported by this host")
     }
 
     /// Not `ControlActionsUnsupported.message`, which says "on this platform": the divider exists wherever

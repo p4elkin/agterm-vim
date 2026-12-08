@@ -96,7 +96,8 @@ public struct Agtermctl: ParsableCommand {
         abstract: "Drive agterm over its control socket, and install its terminfo entry on other hosts.",
         subcommands: [Tree.self, Events.self, Workspace.self, Session.self, Surface.self, Dashboard.self, Window.self, Quick.self,
                       Sidebar.self, NormalMode.self, Notify.self, Msg.self, Font.self, Keymap.self, Hooks.self, Browser.self,
-                      Config.self, Theme.self, Pick.self, Ask.self, Restore.self, Recent.self, Zmx.self, Catalog.self, Terminfo.self,
+                      Config.self, Theme.self, Pick.self, Ask.self, AgentQuestion.self, Question.self, Phone.self, Restore.self,
+                      Recent.self, Zmx.self, Catalog.self, Terminfo.self,
                       Paste.self, OverlayRedirect.self, Rebased.self] + hostSubcommands + [Clipboard.self, Update.self, Version.self]
     )
 

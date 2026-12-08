@@ -28,7 +28,7 @@ struct PaneLeadCover: View {
                         Image(systemName: "rectangle.on.rectangle.slash")
                             .font(.system(size: 28, weight: .light))
                         let state = identity.flatMap { book.states[$0] }
-                        Text(Self.title(state: state, remote: session.remoteHost != nil))
+                        Text(Self.title(state: state, remote: session.remoteHost != nil, device: session.leadDevice(ofPane: identity)))
                             .font(.system(size: 14, weight: .medium))
                         if let hint = Self.hint(state: state, interactive: interactive, waiting: waiting) {
                             Text(hint)
@@ -59,11 +59,12 @@ struct PaneLeadCover: View {
         return "Press any key or click to use it here"
     }
 
-    static func title(state: ZmxLeadState?, remote: Bool) -> String {
+    static func title(state: ZmxLeadState?, remote: Bool, device: PresentationDevice? = nil) -> String {
         if let state, state.reattaching, state.attachment.claim { return "Taking over…" }
         // the attach stayed silent past its deadline and retries: a key press attaches again with the claim
         if state?.stalled == true { return "No answer from the session" }
         if state?.reattaching == true || state?.role == .unowned { return "Reconnecting…" }
+        if let device { return "In use from \(device.displayName)" }
         return remote ? "In use on the Mac it runs on" : "In use from another Mac"
     }
 

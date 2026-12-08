@@ -3,7 +3,7 @@ import Foundation
 extension PresentationFrame: Codable {
     private enum CodingKeys: String, CodingKey {
         case kind, gen, rev, hello, snapshot, status, context, info, layout, hud, notify, message, mail, companions, progress, sound, ask, pick, overlay,
-             page, respawn, link, pending, lead, name, forward
+             page, respawn, link, pending, lead, name, forward, devices, view, held, handback
     }
 
     public init(from decoder: Decoder) throws {
@@ -33,7 +33,11 @@ extension PresentationFrame: Codable {
         case "presenter.refused": body = .presenterRefused
         case "presenter.vacant": body = .presenterVacant
         case "ended": body = .ended
+        case "lead.device": body = .leadDevices(try container.decode(PresentationLeadDevices.self, forKey: .devices))
         case "lead.report": body = .leadReport(try container.decode(PresentationLeadReport.self, forKey: .lead))
+        case "view.report": body = .viewReport(try container.decode(PresentationViewReport.self, forKey: .view))
+        case "question.held": body = .heldPanes(try container.decode(PresentationHeldPanes.self, forKey: .held))
+        case "question.handback": body = .handBack(try container.decode(PresentationHandBack.self, forKey: .handback))
         case "ask.request": body = .askRequest(try container.decode(PresentationAsk.self, forKey: .ask))
         case "ask.resolve": body = .askResolve(try container.decode(PresentationAskAnswer.self, forKey: .ask))
         case "ask.rejected": body = .askRejected(try container.decode(PresentationAskRef.self, forKey: .ask))
@@ -92,6 +96,7 @@ extension PresentationFrame: Codable {
         case .companions(let companions): try container.encode(companions, forKey: .companions)
         case .progress(let progress): try container.encode(progress, forKey: .progress)
         case .jobProgress(let progress): try container.encode(progress, forKey: .progress)
+        case .leadDevices(let devices): try container.encode(devices, forKey: .devices)
         case .sound(let sound): try container.encode(sound, forKey: .sound)
         case .askRequest(let ask): try container.encode(ask, forKey: .ask)
         case .askResolve(let answer): try container.encode(answer, forKey: .ask)
@@ -120,6 +125,9 @@ extension PresentationFrame: Codable {
         case .name(let name), .rename(let name): try container.encodeIfPresent(name, forKey: .name)
         case .controlForward(let forward): try container.encode(forward, forKey: .forward)
         case .controlForwarded(let forwarded): try container.encode(forwarded, forKey: .forward)
+        case .viewReport(let report): try container.encode(report, forKey: .view)
+        case .heldPanes(let held): try container.encode(held, forKey: .held)
+        case .handBack(let ref): try container.encode(ref, forKey: .handback)
         case .ping, .ack, .seen, .presenterAcquire, .presenterTake, .presenterGranted, .presenterRefused, .presenterVacant, .ended,
              .unknown, .pendingCommit:
             break

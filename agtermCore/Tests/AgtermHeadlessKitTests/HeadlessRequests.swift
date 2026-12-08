@@ -156,6 +156,12 @@ enum HeadlessRequests {
         request(.workspaceReattach, target: target),
         request(.catalogSubscribe),
         request(.catalogOp) { $0.opID = "o" },
+        request(.askAgent, target: target) {
+            $0.title = "t"
+            $0.buttons = [ControlAskButton(id: "ok", label: "OK")]
+        },
+        request(.questionAnswer, target: target),
+        request(.questionPresence, target: target),
         request(.sessionRestart, target: target) { $0.pane = "left" },
 
         request(.sessionClose, target: target),
