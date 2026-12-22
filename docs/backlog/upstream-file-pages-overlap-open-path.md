@@ -8,7 +8,7 @@ added: 2026-11-03
 Upstream #866 (`fb614c93`) renders a ⌘-clicked `.md` file as a themed overlay page, and #874 (`9b8926a5`)
 shows a ⌘-clicked source or log file read-only at a `path:line`, resolving relative paths against the pane's
 cwd (`LinkPolicy.locations`). The fork already routes the same clicks through `.openPath` to the
-`agterm-open-path` helper (plannotator for markdown, revdiff for code), with its own `:N` parsing and its
+`agterm-open-path` helper (a webrev page for markdown, revdiff for code), with its own `:N` parsing and its
 own cwd resolution in the script.
 
 ## What happened
