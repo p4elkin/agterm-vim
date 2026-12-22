@@ -72,24 +72,22 @@ final class TerminalDeckTests: XCTestCase {
         }
         func views(_ pane: String) -> [GhosttySurfaceView] { made.filter { $0.pane == pane }.map(\.view) }
 
-        pump { views("left").count == 1 && views("right").count == 1 && views("hud").count == 1 }
-        XCTAssertEqual(made.map(\.pane).sorted(), ["hud", "left", "right"])
-        let hud = try XCTUnwrap(views("hud").first)
+        pump { views("left").count == 1 && views("right").count == 1 }
+        XCTAssertEqual(made.map(\.pane).sorted(), ["left", "right"])
 
         XCTAssertTrue(store.sleepRemoteRow(row.id, reason: .command))
         let asleep = views("left") + views("right")
         pump { asleep.allSatisfy { $0.window == nil } }
 
         XCTAssertTrue(asleep.allSatisfy { $0.window == nil }, "an asleep row must host neither pane")
-        XCTAssertEqual(made.count, 3, "an asleep row must not build a pane")
-        XCTAssertNotNil(hud.window, "the mirrored HUD stays hosted")
+        XCTAssertEqual(made.count, 2, "an asleep row must not build a pane")
+        XCTAssertTrue(row.hudActive && content.deckHostsSurface(session: row, surface: .overlay), "the mirrored HUD stays hosted")
 
         XCTAssertTrue(store.wakeRemoteRow(row.id, reason: .shown, onScreen: true))
         pump { views("left").count == 2 && views("right").count == 2 }
 
         XCTAssertEqual(made.filter { $0.pane == "left" }.map(\.line), [nil, "renewed-left"])
         XCTAssertEqual(made.filter { $0.pane == "right" }.map(\.line), [nil, "renewed-right"])
-        XCTAssertEqual(views("hud").count, 1, "the HUD is not rebuilt")
         XCTAssertNotNil(views("left").last?.window)
         XCTAssertNotNil(views("right").last?.window)
         XCTAssertTrue((made.map(\.view) + others).allSatisfy { !$0.isRealized }, "nothing may spawn in the test host")
@@ -206,7 +204,9 @@ final class TerminalDeckTests: XCTestCase {
         pump { made.contains { $0.pane == "right" } }
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
 
-        XCTAssertEqual(made.filter { $0.pane != "other" }.map(\.pane), ["right"])
+        // the primary is mounted unseen behind the hidden split, on its renewed line
+        XCTAssertEqual(made.filter { $0.pane != "other" }.map(\.pane).sorted(), ["left", "right"])
+        XCTAssertEqual(made.first { $0.pane == "left" }?.line, "renewed-left")
         XCTAssertEqual(made.first { $0.pane == "right" }?.line, "renewed-right")
         XCTAssertTrue(row.splitFocused)
         XCTAssertTrue(made.allSatisfy { !$0.view.isRealized }, "nothing may spawn in the test host")

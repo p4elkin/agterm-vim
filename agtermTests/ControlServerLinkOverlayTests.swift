@@ -5,8 +5,36 @@ import agtermCore
 
 @MainActor
 final class ControlServerLinkOverlayTests: XCTestCase {
+    private var stateDir: URL!
     private var library: WindowLibrary!
     private var server: ControlServer!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        await MainActor.run {
+            stateDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("agterm-link-overlay-tests-\(UUID().uuidString)", isDirectory: true)
+            library = WindowLibrary(directory: stateDir)
+            server = ControlServer(
+                library: library,
+                actions: AppActions(library: library),
+                settingsModel: SettingsModel(library: library, settingsStore: SettingsStore(directory: stateDir)),
+                identity: AppIdentity(version: "9.9.9", commit: "testsha"),
+                socketPath: stateDir.appendingPathComponent("control.sock").path
+            )
+        }
+    }
+
+    override func tearDown() async throws {
+        await MainActor.run {
+            server.stop()
+            server = nil
+            library = nil
+            try? FileManager.default.removeItem(at: stateDir)
+            stateDir = nil
+        }
+        try await super.tearDown()
+    }
 
     func testRebasedKeepsItsSlotAndRefusesTerminalFontCommands() throws {
         let (store, session) = try addSession()

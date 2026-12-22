@@ -270,7 +270,7 @@ extension WindowContentView {
         // does not, so appending the occupant token there would remount every pane on first realization for
         // nothing (`SessionTests.lazy creation must not force a second mount`). The split slot has no such
         // revision, so its id needs the token to change when the occupants exchange.
-        let hostPrefix = pane == .left ? primarySurfaceID(session) : "\(session.id.uuidString)-split"
+        let hostPrefix = pane == .left ? primarySurfaceID(session) : "\(session.id.uuidString)-split-\(session.sleepCount)"
         DeckPaneInset {
             ZStack {
                 // a page companion has no terminal: its full page panel paints over this empty slot

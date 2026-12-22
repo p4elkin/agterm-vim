@@ -16,6 +16,7 @@ extension AppStore {
         session.surface = nil
         session.splitSurface = nil
         session.primaryRespawns &+= 1
+        session.sleepCount &+= 1
         // what a reconnect would have cleared: nothing retries an asleep row, and its wake attaches afresh
         for pane in [session.paneIdentity] + [session.splitPaneIdentity].compactMap({ $0 }) {
             ZmxLeadBook.shared.forget(pane: pane)

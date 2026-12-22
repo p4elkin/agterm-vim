@@ -49,7 +49,8 @@ class HtmlPageTestCase: XCTestCase {
 
     override func setUp() async throws {
         // not $TMPDIR: WebContent reads the app's temp directory whatever the grant, so no grant test could fail there
-        directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("agterm-html-reg-\(UUID().uuidString)")
+        // and the /tmp spelling, which is how a link grant resolves it
+        directory = URL(fileURLWithPath: "/tmp").appendingPathComponent("agterm-html-reg-\(UUID().uuidString)")
         pages = directory.appendingPathComponent("pages")
         try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: true)
         store = AppStore(persistence: PersistenceStore(directory: directory.appendingPathComponent("state")))

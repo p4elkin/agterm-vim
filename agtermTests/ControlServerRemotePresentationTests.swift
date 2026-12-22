@@ -23,7 +23,7 @@ final class ControlServerRemotePresentationTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func fixture(player: StatusSoundPlayer = .shared, headless: Bool = false) throws
+    private func fixture(player: StatusSoundPlayer = .shared, headless: Bool = false, origin: RemoteBinding.Origin? = nil) throws
         -> (server: ControlServer, store: AppStore, session: Session) {
         let library = WindowLibrary(directory: stateDir)
         let server = ControlServer(
@@ -41,7 +41,7 @@ final class ControlServerRemotePresentationTests: XCTestCase {
         let session = try XCTUnwrap(store.addSession(toWorkspace: workspace, cwd: NSHomeDirectory(),
                                                      remoteHost: "buildbox"))
         store.bindRemote(RemoteBinding(remoteSessionID: "s1", daemonsByLocalPane: [:], presentationVersion: 1,
-                                       originHeadless: headless),
+                                       origin: origin, originHeadless: headless),
                          forSession: session.id)
         return (server, store, session)
     }
@@ -242,7 +242,8 @@ final class ControlServerRemotePresentationTests: XCTestCase {
 
     private func connectedWithNames() throws -> (fix: (server: ControlServer, store: AppStore, session: Session),
                                                  transport: Transport) {
-        let fix = try fixture()
+        let endpoint = ControlZmxEndpoint(executable: "/opt/zmx", socketDirectory: "/tmp/zmx-buildbox")
+        let fix = try fixture(origin: .init(host: "buildbox", endpoint: endpoint, sessionName: "build"))
         let transport = Transport()
         fix.server.remoteTransport = transport
         fix.server.attachPresentationHub()
@@ -258,7 +259,8 @@ final class ControlServerRemotePresentationTests: XCTestCase {
 
         try transport.feed(.name("Agterm row label restart persistence"), rev: 2)
 
-        XCTAssertEqual(fix.session.customName, "Agterm row label restart persistence")
+        XCTAssertEqual(fix.session.mirroredName, "Agterm row label restart persistence")
+        XCTAssertEqual(fix.session.displayName, "Agterm row label restart persistence")
         XCTAssertEqual(transport.links[0].sent, before)
     }
 

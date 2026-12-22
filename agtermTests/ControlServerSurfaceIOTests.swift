@@ -269,7 +269,7 @@ final class ControlServerSurfaceIOTests: XCTestCase {
         let response = await fixture.server.dispatch(ControlRequest(cmd: .sessionType, target: fixture.row.id.uuidString,
                                                                     args: ControlArgs(text: "ls")))
 
-        XCTAssertEqual(response.error, "pane is in use on the Mac it runs on; take the lead to drive it from here")
+        XCTAssertEqual(response.error, "pane is in use on another device; take the lead to drive it from here")
         XCTAssertEqual(typed, 0)
     }
 

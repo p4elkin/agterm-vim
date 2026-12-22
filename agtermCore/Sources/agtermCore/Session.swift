@@ -223,6 +223,9 @@ public final class Session: Identifiable {
     @ObservationIgnored public private(set) var primarySurfaceHostRevision = 0
     // observed, unlike the revision above: a respawn or a sleep leaves the slot empty and nothing else remounts its host
     public internal(set) var primaryRespawns = 0
+    /// sleepCount remounts the right pane's host after a sleep, as `primaryRespawns` does the left one's: a wake right
+    /// behind it would otherwise get the released view back.
+    public internal(set) var sleepCount = 0
     @ObservationIgnored var lastRespawnAt: Date?
 
     /// The app-side surface (a `GhosttySurfaceView`), created lazily on first display and owned here so it

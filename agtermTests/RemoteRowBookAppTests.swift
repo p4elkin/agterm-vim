@@ -103,9 +103,7 @@ final class RemoteRowBookAppTests: XCTestCase {
         store.renameSession(session.id, to: "parking")
         library.closeWindow(window.id)
 
-        let name = try XCTUnwrap(book.load().first?.name)
-        XCTAssertEqual(name.value, "parking")
-        XCTAssertTrue(name.pending)
+        XCTAssertEqual(book.load().first?.alias, "parking")
     }
 
     func testQuitTeardownDoesNotEmptyTheBook() async throws {
