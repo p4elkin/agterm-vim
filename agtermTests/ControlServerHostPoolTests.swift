@@ -107,7 +107,7 @@ final class ControlServerHostPoolTests: XCTestCase {
                            primary: UUID = UUID()) -> RemoteRow {
         RemoteRow(host: host, endpoint: Self.endpoint, sessionName: "build", remoteSessionID: "s-\(UUID().uuidString)",
                   presentationVersion: 1, left: left ?? ZmxSupport.daemonName(for: primary),
-                  right: split ? ZmxSupport.daemonName(for: UUID()) : nil, splitAxis: nil, name: "build", namePending: false)
+                  right: split ? ZmxSupport.daemonName(for: UUID()) : nil, splitAxis: nil, name: "build")
     }
 
     private func insert(_ row: RemoteRow) throws -> Session {

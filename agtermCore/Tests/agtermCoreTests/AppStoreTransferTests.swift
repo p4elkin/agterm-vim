@@ -74,8 +74,7 @@ final class AppStoreTransferTests {
     @Test func releaseDiscardsAHud() {
         let session = Session(initialCwd: "/tmp")
         let store = makeStore([Workspace(name: "work", sessions: [session])], selected: session.id)
-        #expect(store.openHud(session.id, command: "hud.sh", spec: HudSpec(message: "working"),
-                              file: directory.appendingPathComponent("hud").path,
+        #expect(store.openHud(session.id, spec: HudSpec(message: "working"),
                               size: HudPanelSize(widthPercent: 30, heightPercent: 9)))
         session.overlaySurface = TransferSpySurface()
 

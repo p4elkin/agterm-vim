@@ -164,8 +164,10 @@ extension AppStore {
         session.splitCwd = primaryCwd
         session.initialSplitCwd = primaryCwd
         (session.oscTitle, session.splitTitle) = (session.splitTitle, session.oscTitle)
+        let sampled = session.sampledDirectories
         (session.foregroundCommand, session.splitForegroundCommand) =
             (session.splitForegroundCommand, session.foregroundCommand)
+        (session.sampledDirectories[.left], session.sampledDirectories[.right]) = (sampled[.right], sampled[.left])
         (session.restoreCommand, session.splitRestoreCommand) =
             (session.splitRestoreCommand, session.restoreCommand)
         (session.pendingRestoreCommand, session.pendingSplitRestoreCommand) =
@@ -228,7 +230,8 @@ extension AppStore {
     }
 
     /// clearPaneOwnedState drops what the program in `pane` owned when its shell is replaced in place: its
-    /// status, and a HUD, ask or pane overlay anchored to it. The pane, its identity and its persisted pins stay.
+    /// status, a HUD, ask or pane overlay anchored to it, and its captured command, saved at once when there was one.
+    /// The pane, its identity and its persisted pins stay.
     public func clearPaneOwnedState(_ sessionID: UUID, pane: StatusPane) {
         guard let session = session(withID: sessionID), pane != .scratch else { return }
         let identity = pane == .left ? session.paneIdentity : session.splitPaneIdentity
@@ -243,6 +246,8 @@ extension AppStore {
         if let token = session.progressToken(of: pane == .left ? .primary : .split) {
             clearProgress(token: token, reason: .replaced)
         }
+        // saved at once: an idle shell in the new program's place gives the next sample nothing to write
+        if session.recordForegroundSample(nil, pane: pane) { save() }
     }
 
     // drops a departing pane's override and its text file; call it before the identity naming the file goes.
@@ -380,7 +385,9 @@ extension AppStore {
         // OUTRIGHT (nil clears it) so the dead primary's can't linger, likewise foregroundCommand.
         session.currentCwd = session.splitCwd ?? session.initialSplitCwd ?? session.currentCwd
         session.oscTitle = session.splitTitle
+        let sampledDirectory = session.sampledDirectories[.right]
         session.foregroundCommand = session.splitForegroundCommand
+        session.sampledDirectories[.left] = sampledDirectory
         // the restore-command override follows the survivor, BOTH halves: the persisted pin (so the next
         // launch restores the promoted pane's command, not the dead primary's) and the payload still armed
         // for this launch (so a surface built after promotion still runs it).
@@ -424,10 +431,16 @@ extension AppStore {
             case .right:
                 var promoted = session.agentIndicator
                 promoted.statusPane = .left
-                // a re-tag, not a write: the setter would take a mirrored glyph away from the bridge
-                let bridged = session.remotePresentation?.statusBridged ?? false
-                setAgentIndicator(promoted, forSession: session.id)
-                session.remotePresentation?.statusBridged = bridged
+                if promoted.status == .completed {
+                    // the same turn in the same daemon: a write would restamp it, rebind it and run its hooks again
+                    session.agentIndicator = promoted
+                    publishStatus(of: session)
+                } else {
+                    // a re-tag, not a write: the setter would take a mirrored glyph away from the bridge
+                    let bridged = session.remotePresentation?.statusBridged ?? false
+                    setAgentIndicator(promoted, forSession: session.id)
+                    session.remotePresentation?.statusBridged = bridged
+                }
             case .scratch: break
             }
         }
@@ -558,9 +571,7 @@ extension AppStore {
         return true
     }
 
-    /// Sets a live HUD's size as one step, the width bounded for its own spec. `forcedWidthPercent` is what
-    /// `overlay.resize` left in force, nil when the width is the spec's own; a rollback passes back what it
-    /// captured, so a failed write cannot turn a measured width into a forced one.
+    /// Apply both dimensions together. Only an explicit overlay resize overrides the spec's width.
     @discardableResult public func setHudSize(_ sessionID: UUID, size: HudPanelSize,
                                               forcedWidthPercent: Int?) -> Bool {
         guard let session = session(withID: sessionID), let spec = session.hudSpec, session.hudActive else {
@@ -617,34 +628,20 @@ extension AppStore {
         session.overlaySizePercent = nil
         session.overlayPoints = OverlayPointSize()
         session.overlayBackgroundColor = nil
-        // every teardown routes through here — explicit close, ⌘W, the program's own exit, a replacement —
-        // so discarding the HUD here is what keeps `hudActive` and its body file from outliving the slot they
-        // describe, including for a HUD whose surface never realized and so never tore itself down.
         session.discardHudBody()
         if let replica { session.onReplicaOverlayClosed?(replica.job) }
         scheduleTreeChanged()
         return true
     }
 
-    /// Opens a HUD in the session's overlay slot: a passive message panel rendered by the app's bundled
-    /// helper, which `command` runs and which re-reads `file` every tick. Always FLOATING and always within
-    /// `HudLayout.clampSizePercent(_:for:)` — the app's measurement or the caller's `spec.sizePercent`, whichever
-    /// applies, bounded — because a HUD must never cover the session it is a message about.
-    ///
-    /// A live HUD is REPLACED (torn down and re-opened, so the helper picks up the new file), a live
-    /// PROGRAM overlay refuses. False for an unknown session or an occupied program slot. NOT persisted.
-    /// `fontSize` is the effective size the caller measured with; it is stored only after `openOverlay` has
-    /// torn down a replaced HUD, whose teardown clears it.
-    @discardableResult public func openHud(_ sessionID: UUID, command: String, spec: HudSpec, file: String,
+    /// Reserve the same passive slot as the headless presenter, with local sizing and font metrics.
+    @discardableResult public func openHud(_ sessionID: UUID, spec: HudSpec,
                                            size: HudPanelSize, paneIdentity: UUID? = nil,
                                            fontSize: Double? = nil) -> Bool {
-        guard openOverlay(sessionID, command: command,
-                          sizePercent: HudLayout.clampSizePercent(size.widthPercent, for: spec),
-                          backgroundColor: spec.backgroundColor),
+        guard reserveHud(sessionID, spec: spec, paneIdentity: paneIdentity),
               let session = session(withID: sessionID) else { return false }
-        session.hudSpec = spec
-        session.hudPaneIdentity = paneIdentity
-        session.hudFile = file
+        session.overlaySizePercent = HudLayout.clampSizePercent(size.widthPercent, for: spec)
+        session.overlayBackgroundColor = spec.backgroundColor
         session.hudHeightPercent = size.heightPercent
         session.hudHeightPoints = size.heightPoints
         session.hudResizedWidthPercent = nil
@@ -652,14 +649,7 @@ extension AppStore {
         return true
     }
 
-    /// Rewrites a live HUD's message and size in place: the surface stays mounted and the helper re-reads
-    /// its body file on the next tick, so the panel changes with no re-spawn and no blink. The file path is
-    /// not an argument — an update rewrites the path `openHud` already gave the running helper, per
-    /// `HudLayout.renderedBody`. The background color and font size are not arguments either in practice: the
-    /// factory reads both at creation, so the LIVE panel's are carried into the stored spec and `spec`'s own
-    /// are dropped. Only a replacing `openHud` changes them, and the read-back keeps naming what the panel
-    /// actually paints. False with no HUD up, which is the only failure: `resizeOverlay` refuses an empty
-    /// slot alone, and a live HUD occupies one.
+    /// Update the observed spec without replacing the panel or changing its generation.
     @discardableResult public func updateHud(_ sessionID: UUID, spec: HudSpec, size: HudPanelSize,
                                              paneIdentity: UUID? = nil) -> Bool {
         guard let session = session(withID: sessionID), let live = session.hudSpec,

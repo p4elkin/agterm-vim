@@ -44,8 +44,7 @@ struct HeadlessHudTests {
         #expect(hud.spec == HudSpec(message: "working", detail: "phase", spinner: .bar, sizePercent: 40))
         #expect(hud.pane == .identity(split))
         #expect(hud.remaining == nil)
-        #expect(fixture.session.overlayCommand == "")
-        #expect(fixture.session.hudFile == "")
+        #expect(fixture.session.overlayCommand == nil)
         #expect(fixture.session.overlaySizePercent == 40)
         #expect(fixture.runner.calls.isEmpty)
     }

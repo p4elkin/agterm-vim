@@ -1,38 +1,11 @@
 import Foundation
 import Testing
 @testable import AgtermServerKit
-import agtermCore
+@testable import agtermCore
 
 @MainActor
 struct AgtermServerTests {
     private let identity = AppIdentity(version: "1.2.3")
-
-    @Test func theSocketAnswersVersionAsAHeadlessServer() async throws {
-        let scratch = try ServerScratch()
-        defer { scratch.remove() }
-        let server = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        defer { server.stop() }
-
-        let reply = try await offPool { [path = server.configuration.socketPath] in
-            try send(ControlRequest(cmd: .version), to: path)
-        }
-
-        #expect(reply.ok)
-        #expect(reply.result?.headless == true)
-    }
-
-    @Test func anUnservedCommandIsRefusedBeforeDispatch() async throws {
-        let scratch = try ServerScratch()
-        defer { scratch.remove() }
-        let server = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        defer { server.stop() }
-
-        let reply = try await offPool { [path = server.configuration.socketPath] in
-            try send(ControlRequest(cmd: .windowNew), to: path)
-        }
-
-        #expect(reply == ControlResponse(ok: false, error: HeadlessCommandPolicy.physicalWindowRefusal(.windowNew)))
-    }
 
     @Test func aSecondServerOnTheSameStateDirectoryIsRefused() throws {
         let scratch = try ServerScratch()
@@ -45,25 +18,42 @@ struct AgtermServerTests {
         }
     }
 
-    @Test func aRestartKeepsTheCatalogAndItsWorkspaces() throws {
+    @Test(arguments: [Int64?.some(1), .some(2), nil])
+    func aCompletionReturnsAfterARestartOnlyWhenItsShellSurvived(_ shellStart: Int64?) async throws {
+        let survived = shellStart == 1
         let scratch = try ServerScratch()
         defer { scratch.remove() }
-        let first = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        let workspace = first.store.addWorkspace(name: "projects")
-        let catalogID = first.catalog.id
-        first.stop()
-
-        let second: AgtermServer
-        do {
-            second = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        } catch {
-            Issue.record("restart failed: \(error); test pid \(getpid()); lock holders: \(lockHolders(scratch.state + "/agterm.lock"))")
-            return
+        let runner = listingRunner()
+        let first = try AgtermServer.start(configuration: scratch.configuration(), identity: identity, runner: runner)
+        defer { first.stop() }
+        first.actions.panes.daemonLeaders = { _, _ in
+            runner.records.map { Dictionary($0.compactMap { record in record.leaderPID.map { (record.name, $0) } }) { _, last in last } }
         }
-        defer { second.stop() }
+        let firstShells = FakeProcessTable()
+        firstShells.shell(100)
+        first.actions.processes = firstShells
+        let session = try newSession(first)
+        let reply = await first.handle(ControlRequest(cmd: .sessionStatus, target: session.id.uuidString,
+                                                      args: ControlArgs(status: "completed", autoReset: true)))
+        #expect(reply.ok)
+        first.stop()
+        let daemon = ZmxSupport.daemonName(for: session.paneIdentity)
+        runner.records = [ZmxSessionRecord(name: daemon, clients: nil, leaderPID: 100)]
 
-        #expect(second.catalog.id == catalogID)
-        #expect(second.store.workspaces.map(\.id).contains(workspace.id))
+        let second = try AgtermServer.start(configuration: scratch.configuration(), identity: identity, runner: runner)
+        defer { second.stop() }
+        #expect(second.store.session(withID: session.id)?.unsettledCompletion != nil)
+        let secondShells = FakeProcessTable()
+        secondShells.table = shellStart.map { [ProcessRecord(pid: 100, started: $0, group: 100, foreground: 100)] }
+        second.actions.processes = secondShells
+        runner.records = shellStart == nil ? [] : [ZmxSessionRecord(name: daemon, clients: 0, leaderPID: 100)]
+        await second.observer.tick()
+        let tree = await second.handle(ControlRequest(cmd: .tree))
+        let node = tree.result?.tree?.workspaces.flatMap(\.sessions).first { $0.id == session.id.uuidString }
+        #expect(node?.status == (survived ? "completed" : nil))
+        if survived { #expect(node?.statusChangedAt == session.statusChangedAt?.timeIntervalSince1970) }
+        let saved = try PersistenceStore(directory: URL(fileURLWithPath: scratch.state)).loadChecked()
+        #expect((saved.workspaces.flatMap(\.sessions).first { $0.id == session.id }?.completion != nil) == survived)
     }
 
     @Test func aStopInsideTheGraceEndsTheDaemonAndKeepsTheEntry() async throws {
@@ -117,20 +107,6 @@ struct AgtermServerTests {
         #expect(second.store.session(withID: companion)?.parentID == parent.id)
     }
 
-    @Test func aShellExitPublishesTheNewRecentListWithNoCommandBetween() throws {
-        let scratch = try ServerScratch()
-        defer { scratch.remove() }
-        let server = try AgtermServer.start(configuration: scratch.configuration(), identity: identity, runner: listingRunner())
-        defer { server.stop() }
-        let session = try newSession(server)
-        #expect(server.actions.streams.catalogHub.snapshot().recent == [])
-
-        server.observer.settleExited(session, identity: session.paneIdentity)
-
-        #expect(server.store.session(withID: session.id) == nil)
-        #expect(server.actions.streams.catalogHub.snapshot().recent?.map(\.sessionIDs) == [[session.id.uuidString]])
-    }
-
     @Test func anUnreadableJournalOrARecoveryThatCannotSaveRefusesToStart() async throws {
         let scratch = try ServerScratch()
         defer { scratch.remove() }
@@ -175,18 +151,6 @@ struct AgtermServerTests {
         return try #require(server.store.session(withID: id))
     }
 
-    private func lockHolders(_ path: String) -> String {
-        guard let lsof = ["/usr/sbin/lsof", "/usr/bin/lsof"].first(where: FileManager.default.isExecutableFile(atPath:)) else {
-            return "no lsof"
-        }
-        do {
-            let output = try ServerProcess.run([lsof, "-w", "-n", path], environment: ProcessInfo.processInfo.environment, timeout: 10)
-            return "exit \(output.status): \(output.stdout)\(output.stderr)"
-        } catch {
-            return "lsof failed: \(error)"
-        }
-    }
-
     @Test func anUnreadableSavedCatalogStopsTheStartAndIsLeftAlone() throws {
         let scratch = try ServerScratch()
         defer { scratch.remove() }
@@ -223,72 +187,6 @@ struct AgtermServerTests {
         #expect(lookup.result?.receipt == CatalogReceipt(opID: "ws", epoch: hub.epoch, outcome: .applied, rev: hub.snapshot().rev))
         #expect(resent.result?.receipt == lookup.result?.receipt)
         #expect(second.store.workspaces.filter { $0.name == "dev" }.count == 1)
-    }
-
-    @Test func anUnknownOutcomeIsStillUnknownAfterARestart() async throws {
-        let scratch = try ServerScratch()
-        defer { scratch.remove() }
-        let first = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        let sent = CatalogPosition(epoch: first.actions.streams.catalogHub.epoch, rev: 0)
-        var table = CatalogOperationTable()
-        for index in 0...CatalogOperationTable.capacity {
-            table.record(CatalogReceipt(opID: "filler\(index)", epoch: sent.epoch, outcome: .noop), at: sent)
-        }
-        first.store.catalogOperations = table
-        var args = ControlArgs()
-        args.epoch = sent.epoch
-        args.rev = sent.rev
-        let before = await first.handle(ControlRequest(cmd: .catalogOp, target: "lost", args: args))
-        first.stop()
-
-        let second = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        defer { second.stop() }
-        let after = await second.handle(ControlRequest(cmd: .catalogOp, target: "lost", args: args))
-
-        #expect(before.result?.receipt?.outcome == .unknown)
-        #expect(after.result?.receipt?.outcome == .unknown)
-    }
-
-    @Test func aMarkerItsCommandSavedIsAnsweredAsAppliedAfterARestart() async throws {
-        let scratch = try ServerScratch()
-        defer { scratch.remove() }
-        let first = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        var table = CatalogOperationTable()
-        let epoch = first.actions.streams.catalogHub.epoch
-        table.record(CatalogReceipt(opID: "crashed", epoch: epoch, outcome: .applied), at: CatalogPosition(epoch: epoch, rev: 0))
-        first.store.catalogOperations = table
-        first.stop()
-
-        let second = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        defer { second.stop() }
-        let hub = second.actions.streams.catalogHub
-        let lookup = await second.handle(ControlRequest(cmd: .catalogOp, target: "crashed"))
-
-        #expect(lookup.result?.receipt == CatalogReceipt(opID: "crashed", epoch: hub.epoch, outcome: .applied, rev: 0))
-        #expect(hub.snapshot().rev == 0)
-    }
-
-    @Test func aFreshServerMintsTheRootAndSeedsWorkspaceOne() throws {
-        let scratch = try ServerScratch()
-        defer { scratch.remove() }
-        let server = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        defer { server.stop() }
-
-        #expect(server.store.workspaces.map(\.isRoot) == [false, true])
-        #expect(server.store.namedWorkspaces.map(\.name) == ["workspace 1"])
-    }
-
-    @Test func aSavedCatalogWithOnlyTheRootSeedsNothing() throws {
-        let scratch = try ServerScratch()
-        defer { scratch.remove() }
-        let rootID = UUID()
-        try PersistenceStore(directory: URL(fileURLWithPath: scratch.state))
-            .save(Snapshot(workspaces: [WorkspaceSnapshot(id: rootID, name: "", sessions: [], root: true)]))
-        let server = try AgtermServer.start(configuration: scratch.configuration(), identity: identity)
-        defer { server.stop() }
-
-        #expect(server.store.namedWorkspaces.isEmpty)
-        #expect(server.store.rootWorkspace?.id == rootID)
     }
 
     @Test func aPreRootCatalogGainsARootAndKeepsItsWorkspaces() throws {

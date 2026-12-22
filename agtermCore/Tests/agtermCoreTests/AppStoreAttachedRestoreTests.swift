@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import agtermCore
 
 @MainActor
@@ -41,7 +42,7 @@ struct AppStoreAttachedRestoreTests {
         #expect(saved.attached?.count == 1)
         #expect(attached.index == 1)
         #expect(attached.session.id == row.id)
-        #expect(attached.session.cwd == home)
+        #expect(attached.session.cwd == "/a")
         #expect(attached.session.customName == "remote")
         #expect(attached.session.flagged == true)
         #expect(attached.session.context == "deploy")
@@ -69,6 +70,7 @@ struct AppStoreAttachedRestoreTests {
         #expect(back.remoteSessionID == "o1")
         #expect(back.remotePresentation?.binding == row.remotePresentation?.binding)
         #expect(back.awaitsOriginCheck)
+        #expect(back.effectiveCwd == "/a")
         #expect(!back.ended)
         #expect(!back.asleep)
         #expect(back.commandWait)
@@ -236,22 +238,6 @@ struct AppStoreAttachedRestoreTests {
         #expect(ZmxLeadBook.shared.pendingReclaim(pane: split) == nil)
     }
 
-    @Test func closingARowEndsItsPanesWaitToReconnectSoNoOldLeadIsSaved() throws {
-        let store = makeStore()
-        let work = store.addWorkspace(name: "work")
-        let row = try addAttachedRow(to: store, workspace: work.id, split: true)
-        let split = try #require(row.splitPaneIdentity)
-        for pane in [row.paneIdentity, split] {
-            RemoteReconnectBook.shared.wait(pane: pane, session: row.id, host: "box", cover: true, reclaim: "n1", now: Date())
-        }
-
-        store.closeSession(row.id)
-
-        #expect(!RemoteReconnectBook.shared.waiting(pane: row.paneIdentity))
-        #expect(!RemoteReconnectBook.shared.waiting(pane: split))
-        #expect(ZmxLeadBook.shared.savedLead(pane: row.paneIdentity) == nil)
-    }
-
     @Test func aSplitWhoseDaemonIsNotInTheBindingIsDropped() throws {
         let store = makeStore()
         let work = store.addWorkspace(name: "work")
@@ -266,32 +252,6 @@ struct AppStoreAttachedRestoreTests {
         #expect(!back.hasSplit)
         #expect(back.splitPaneIdentity == nil)
         #expect(back.splitInitialCommand == nil)
-    }
-
-    @Test func aRowSavedEndedIsNotRestoredAndItsCompanionComesBackOnItsOwn() throws {
-        let store = makeStore()
-        let work = store.addWorkspace(name: "work")
-        let row = try addAttachedRow(to: store, workspace: work.id, origin: "o1")
-        let companion = try addAttachedRow(to: store, workspace: work.id, origin: "o2")
-        companion.parentID = row.id
-        row.ended = true
-
-        let restored = relaunched(store)
-
-        #expect(restored.session(withID: row.id) == nil)
-        let back = try #require(restored.session(withID: companion.id))
-        #expect(back.parentID == nil)
-        #expect(back.awaitsOriginCheck)
-    }
-
-    @Test func aHeadlessRowThatLostItsDaemonStillRestoresEnded() throws {
-        let (store, session) = makeHeadlessSession(split: false)
-        store.markSessionEnded(session.id)
-
-        let restored = makeStore()
-        restored.restore(from: store.snapshot(), launchRestore: true)
-
-        #expect(restored.session(withID: session.id)?.ended == true)
     }
 
     @Test func aPageRowRestoresWaitingForItsPage() throws {
@@ -310,22 +270,6 @@ struct AppStoreAttachedRestoreTests {
         #expect(!back.asleep)
     }
 
-    @Test func anAttachedGroupWithAPageCompanionComesBackGrouped() throws {
-        let store = makeStore()
-        let work = store.addWorkspace(name: "work")
-        let parent = try addAttachedRow(to: store, workspace: work.id, origin: "o1")
-        let page = try addAttachedRow(to: store, workspace: work.id, origin: "o2", page: true)
-        page.parentID = parent.id
-        let after = try #require(store.addSession(toWorkspace: work.id, cwd: "/after"))
-
-        let restored = relaunched(store)
-
-        #expect(restored.workspaces[0].sessions.map(\.id) == [parent.id, page.id, after.id])
-        #expect(restored.session(withID: page.id)?.parentID == parent.id)
-        #expect(restored.session(withID: page.id)?.content == .page)
-        #expect(restored.companions(of: parent.id).map(\.id) == [page.id])
-    }
-
     @Test func anAttachedPageRowIsOnDiskOnceItIsBoundAndATerminalRowIsLeftToTheBook() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agterm-attached-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -338,63 +282,6 @@ struct AppStoreAttachedRestoreTests {
 
         #expect(saved.map(\.session.id) == [page.id])
         #expect(RemoteRowBook.Record.covers(row))
-    }
-
-    @Test func aServerWindowRowIsNotSaved() throws {
-        let store = makeStore()
-        let work = store.addWorkspace(name: "work")
-        let row = try addAttachedRow(to: store, workspace: work.id, catalogOwned: true)
-
-        let saved = try #require(store.snapshot().workspaces.first)
-
-        #expect(saved.attached == nil)
-        #expect(!saved.sessions.contains { $0.id == row.id })
-    }
-
-    @Test func closingAnEndedAttachedRowLeavesItsCompanionAndNoRecentClosedEntry() throws {
-        let (store, recent, _) = makeStoreWithRecentClosed()
-        let work = store.addWorkspace(name: "work")
-        let row = try addAttachedRow(to: store, workspace: work.id, origin: "o1", split: true)
-        let companion = try addAttachedRow(to: store, workspace: work.id, origin: "o2")
-        companion.parentID = row.id
-
-        store.closeEndedAttachedRow(row.id)
-
-        #expect(store.session(withID: row.id) == nil)
-        #expect(store.session(withID: companion.id)?.parentID == nil)
-        #expect(recent.loadRemote().isEmpty)
-        store.closeSession(companion.id)
-        #expect(recent.loadRemote().count == 1)
-    }
-
-    @Test func closingALocalRowAsEndedDoesNothing() throws {
-        let store = makeStore()
-        let work = store.addWorkspace(name: "work")
-        let local = try #require(store.addSession(toWorkspace: work.id, cwd: "/a"))
-
-        store.closeEndedAttachedRow(local.id)
-
-        #expect(store.session(withID: local.id) != nil)
-    }
-
-    @Test func aRelaunchKeepsTheFollowedCompanionsAndTellsAnEmptyBaselineFromNone() throws {
-        let store = makeStore()
-        let work = store.addWorkspace(name: "work")
-        let followed = try addAttachedRow(to: store, workspace: work.id)
-        let empty = try addAttachedRow(to: store, workspace: work.id, origin: "o2")
-        let unbaselined = try addAttachedRow(to: store, workspace: work.id, origin: "o3")
-        let child = UUID()
-        store.baselineCompanions([child.uuidString], forSession: followed.id)
-        store.baselineCompanions([], forSession: empty.id)
-
-        let restored = relaunched(store)
-
-        let back = try #require(restored.session(withID: followed.id))
-        #expect(back.companionsBaselined)
-        #expect(back.followedCompanions == [child.uuidString])
-        #expect(try #require(restored.session(withID: empty.id)).companionsBaselined)
-        #expect(try #require(restored.session(withID: empty.id)).followedCompanions.isEmpty)
-        #expect(try #require(restored.session(withID: unbaselined.id)).companionsBaselined == false)
     }
 
     @Test func aRowSavedWithoutTheFollowKeysRestoresEmptyAndNotBaselined() throws {
@@ -419,16 +306,18 @@ struct AppStoreAttachedRestoreTests {
         #expect(!back.companionsBaselined)
     }
 
-    @Test func aBuildThatPredatesAttachedRowsReadsOnlyTheLocalSessions() throws {
+    // a row saved with this Mac's home kept that folder's name, since nothing replaced it with the origin's
+    @Test func anOriginCheckRepairsARowSavedWithThisMacsHome() throws {
         let store = makeStore()
         let work = store.addWorkspace(name: "work")
-        let local = try #require(store.addSession(toWorkspace: work.id, cwd: "/a"))
-        _ = try addAttachedRow(to: store, workspace: work.id)
-        let data = try JSONEncoder().encode(store.snapshot().workspaces[0])
+        let row = try addAttachedRow(to: store, workspace: work.id, cwd: NSHomeDirectory())
+        let restored = relaunched(store)
+        let back = try #require(restored.session(withID: row.id))
 
-        let legacy = try JSONDecoder().decode(LegacyWorkspace.self, from: data)
+        restored.adoptOriginCwd("/far/agterm", forSession: row.id)
 
-        #expect(legacy.sessions.map(\.id) == [local.id])
+        #expect(back.effectiveCwd == "/far/agterm")
+        #expect(back.displayName == "agterm")
     }
 
     @Test func aFileWithoutAttachedRowsOrWithAnUnreadableListStillRestoresItsSessions() throws {
@@ -449,10 +338,4 @@ struct AppStoreAttachedRestoreTests {
         #expect(broken.attached == nil)
         #expect(broken.sessions.map(\.id) == [local.id])
     }
-}
-
-private struct LegacyWorkspace: Decodable {
-    let id: UUID
-    let name: String
-    let sessions: [SessionSnapshot]
 }

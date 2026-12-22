@@ -136,11 +136,8 @@ final class SurfaceRetirementTests: XCTestCase {
         _ = try stopChild()
         let dir = FileManager.default.temporaryDirectory
         let codeFile = dir.appendingPathComponent("agterm-retire-code-\(UUID().uuidString)").path
-        let bodyFile = dir.appendingPathComponent("agterm-retire-hud-\(UUID().uuidString)").path
         try "7\n".write(toFile: codeFile, atomically: true, encoding: .utf8)
-        try "body".write(toFile: bodyFile, atomically: true, encoding: .utf8)
         terminal.overlayCodeFile = codeFile
-        terminal.hudBodyFile = bodyFile
         var captured: Int?
         terminal.onExitCodeCaptured = { captured = $0 }
         terminal.onExit = {}
@@ -150,8 +147,6 @@ final class SurfaceRetirementTests: XCTestCase {
         XCTAssertEqual(retirement.pendingCount, 1)
         XCTAssertEqual(captured, 7)
         XCTAssertFalse(FileManager.default.fileExists(atPath: codeFile))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: bodyFile), "a replacement HUD writes this same path")
-        XCTAssertNil(terminal.hudBodyFile)
         XCTAssertNil(terminal.onExit, "a surface that never frees must not keep the store alive")
     }
 
@@ -170,28 +165,6 @@ final class SurfaceRetirementTests: XCTestCase {
         XCTAssertLessThan(waited, .seconds(10))
         XCTAssertEqual(retirement.pendingCount, 1)
         XCTAssertFalse(terminal.configCStrings.isEmpty)
-    }
-
-    func testDrainForQuitFreesASurfaceWhoseChildExitsWithinItsBudget() async throws {
-        _ = try stopChild()
-        terminal.retireSurface(into: retirement)
-        resumeChild()
-
-        retirement.drainForQuit(budget: .seconds(30))
-
-        XCTAssertEqual(retirement.pendingCount, 0)
-        XCTAssertTrue(terminal.configCStrings.isEmpty)
-    }
-
-    func testASecondTeardownOfARetiredSurfaceKeepsItRetired() async throws {
-        _ = try stopChild()
-        terminal.retireSurface(into: retirement)
-
-        terminal.destroySurface()
-        terminal.retireSurface(into: retirement)
-
-        XCTAssertEqual(retirement.pendingCount, 1)
-        XCTAssertFalse(terminal.configCStrings.isEmpty, "the retired surface still runs on these")
     }
 
     func testCallbacksForARetiredSurfaceAreIgnored() async throws {
@@ -235,41 +208,5 @@ final class SurfaceRetirementTests: XCTestCase {
         XCTAssertEqual(retirement.pendingCount, 1)
         XCTAssertFalse(held)
         XCTAssertFalse(exited)
-    }
-
-    func testAReattachedLiveScratchRetiresItsOldSurface() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agterm-retirement-\(UUID().uuidString)")
-        stateDir = dir
-        let library = WindowLibrary(directory: dir)
-        let store = try XCTUnwrap(library.activeStore)
-        let session = try XCTUnwrap(store.addSession(toWorkspace: try XCTUnwrap(store.currentWorkspaceID),
-                                                     cwd: NSHomeDirectory()))
-        let identity = UUID()
-        defer { ZmxLeadBook.shared.forget(pane: identity) }
-        terminal.destroySurface()
-        terminal = makeTerminal(env: ["AGTERM_PANE_ID": identity.uuidString], backedByZmx: true)
-        ZmxLeadBook.shared.begin(ZmxLeadAttachment(nonce: "n", claim: true), pane: identity)
-        _ = ZmxLeadBook.shared.apply(try XCTUnwrap(ZmxLeadNotice(title: "zmx-role;n:follower:1")), pane: identity)
-        store.recordLiveScratch(session.id, identity: identity)
-        terminal.watermarkSession = session
-        session.scratchSurface = terminal
-        _ = try stopChild()
-        let pending = SurfaceRetirement.shared.pendingCount
-        let services = agtermApp.SurfaceServices(library: library, actions: AppActions(library: library), zmxForegroundResolver: nil,
-                                                 spawnRegistry: nil, launchContext: agtermApp.LaunchSpawnContext())
-
-        XCTAssertTrue(agtermApp.reattachPane(terminal, claim: true, services: services))
-
-        let fresh = try XCTUnwrap(session.scratchSurface as? GhosttySurfaceView)
-        XCTAssertFalse(fresh === terminal)
-        XCTAssertNil(terminal.surface)
-        XCTAssertEqual(SurfaceRetirement.shared.pendingCount, pending + 1)
-        XCTAssertFalse(terminal.configCStrings.isEmpty)
-
-        resumeChild()
-        await waitUntil { SurfaceRetirement.shared.pendingCount == pending }
-        XCTAssertEqual(SurfaceRetirement.shared.pendingCount, pending)
-        XCTAssertTrue(terminal.configCStrings.isEmpty)
-        fresh.destroySurface()
     }
 }

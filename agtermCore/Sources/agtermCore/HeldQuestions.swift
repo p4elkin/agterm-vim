@@ -1,7 +1,7 @@
 import Foundation
 
-/// HeldQuestion is an agent's question held for the phone list while nobody views its pane. It is drawn nowhere,
-/// answered through `question.answer`, and handed back to the agent once someone opens the pane.
+/// HeldQuestion is an agent's question held for the phone list while nobody is at a Mac. It is drawn nowhere,
+/// answered through `question.answer`, and handed back to the agent once someone is back or opens the pane.
 public struct HeldQuestion: Equatable, Sendable {
     public let ask: PendingAsk
     public let session: UUID
@@ -91,12 +91,14 @@ public final class HeldQuestions {
     public var heldPanes: [UUID: Set<UUID>] { held.reduce(into: [:]) { $0[$1.session, default: []].insert($1.pane) } }
     /// onEnded runs for each hold that ends, however it ends.
     var onEnded: ((HeldQuestion) -> Void)?
+    /// onReleased runs for each hold that ends, for the host's own use; `onEnded` belongs to the phone push.
+    public var onReleased: ((HeldQuestion) -> Void)?
 
     public init(now: @escaping () -> Date = Date.init) {
         self.now = now
     }
 
-    /// admits is whether a question for `pane` may be held: nobody views it, no phone has it open, and it holds no
+    /// admits is whether a question for `pane` may be held: the host allows it, no phone has it open, and it holds no
     /// other question.
     public func admits(pane: UUID, viewed: Bool) -> Bool {
         !viewed && !phoneOpen(pane: pane) && !held.contains { $0.pane == pane }
@@ -213,6 +215,7 @@ public final class HeldQuestions {
         finished.append(Finished(id: id, result: result, window: hold.window, token: hold.token))
         if finished.count > Self.retainedLimit { finished.removeFirst() }
         onEnded?(hold)
+        onReleased?(hold)
         onChange?()
     }
 }

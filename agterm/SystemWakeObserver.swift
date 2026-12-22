@@ -13,8 +13,16 @@ import Foundation
 /// LOCKED, so wake is the earliest correct moment to re-attempt and no unlock hook is needed.
 @MainActor
 final class SystemWakeObserver {
-    /// `nonisolated(unsafe)`: main actor only, plus the nonisolated `deinit` that removes it.
+    /// `nonisolated(unsafe)`: main actor only, plus the nonisolated `deinit` that removes them.
     private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var clockObserver: NSObjectProtocol?
+    private let onTimeJump: @MainActor () -> Void
+
+    /// onTimeJump runs at display wake and on a system clock change: the timers behind snooze return times
+    /// do not advance while the Mac sleeps, so a return time that passed meanwhile counts here.
+    init(onTimeJump: @escaping @MainActor () -> Void) {
+        self.onTimeJump = onTimeJump
+    }
 
     /// Register once for the process — the scene `.task` runs for every window, so this must be idempotent
     /// like `SystemAccessibilityObserver.start()`.
@@ -25,12 +33,17 @@ final class SystemWakeObserver {
             forName: NSWorkspace.screensDidWakeNotification,
             object: nil,
             queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             // NotificationCenter's callback is @Sendable even on a main queue; hop explicitly to stay correct
             // under Swift 6 isolation, matching SystemAccessibilityObserver's convention.
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .agtermScreensDidWake, object: nil)
+                self?.onTimeJump()
             }
+        }
+        clockObserver = NotificationCenter.default.addObserver(forName: .NSSystemClockDidChange, object: nil,
+                                                               queue: .main) { [weak self] _ in
+            DispatchQueue.main.async { self?.onTimeJump() }
         }
     }
 
@@ -38,6 +51,9 @@ final class SystemWakeObserver {
     deinit {
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
+        if let clockObserver {
+            NotificationCenter.default.removeObserver(clockObserver)
         }
     }
 }

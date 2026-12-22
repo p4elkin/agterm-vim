@@ -85,13 +85,13 @@ extension WorkspaceSidebar.Coordinator {
             cell.statusIcon.apply(AgentIndicator())
             cell.setProgress(nil)
             field.stringValue = workspace?.name ?? ""
-            field.font = .systemFont(ofSize: GhosttyApp.shared.sidebarFontSize, weight: .medium)
+            field.font = .systemFont(ofSize: GhosttyApp.shared.sidebarFontSize, weight: GhosttyApp.shared.sidebarWorkspaceWeight.fontWeight)
             field.setAccessibilityIdentifier("workspace-row")
             // expose the workspace name so app.staticTexts["workspace 1"] resolves
             field.setAccessibilityLabel(workspace?.name ?? "")
             // roll-up badge so an unseen notification stays visible when the workspace is collapsed
             // (gated by the Settings badge toggle, like the session badge below)
-            applyBadge(toCell: cell, count: effectiveUnseen(workspace.map(displayedUnseen(for:)) ?? 0))
+            applyBadge(toCell: cell, count: effectiveUnseen(workspace.map { displayedUnseen(for: $0, shows: rowFilter()) } ?? 0))
             // the parked count is keyed on the FACT that parked rows exist, not on `hideParked` — like the
             // focus-membership icon below, so what a hide would remove stays legible while hiding is off.
             let parkedCount = workspace.flatMap { store.parkedCount(in: $0) } ?? 0
@@ -111,8 +111,8 @@ extension WorkspaceSidebar.Coordinator {
             let session = store.session(withID: node.id)
             // the row's value carries its name, so the companion role goes in the label
             field.setAccessibilityLabel(session?.parentID != nil ? "companion" : nil)
-            cell.setCompanionMarker(foldedAttention(forSession: node.id))
-            applyBadge(toCell: cell, count: effectiveUnseen(session?.unseenCount ?? 0))
+            cell.setCompanionMarker(foldedAttention(forSession: node.id, projected: store.projectedSessionIDs))
+            applyBadge(toCell: cell, count: effectiveUnseen(session.map(store.countedUnseen(of:)) ?? 0))
             cell.statusIcon.apply(effectiveIndicator(forSession: node.id))
             cell.setProgress(rowProgress(for: session))
             // the split-rectangle icon (matching the toolbar split button) shows in BOTH modes so a split
@@ -176,7 +176,7 @@ extension WorkspaceSidebar.Coordinator {
     }
 
     /// presentationNotice is the line a remote row shows while it has ended or its stream is not up.
-    func presentationNotice(for session: Session) -> String? { session.remoteRowNotice }
+    func presentationNotice(for session: Session) -> String? { store.remoteRowNotice(for: session) }
 
     /// Shows the unseen-notification `count` capsule on the row (hidden, zero-width when 0, so the
     /// name reclaims the space). The `notify-badge` accessibility hook lives on `BadgeView`.
@@ -403,14 +403,22 @@ extension WorkspaceSidebar.Coordinator {
         return btn
     }
 
-    /// The row's label: the session `displayName` in tree mode, its `listLabel` in the flagged layouts, and
-    /// `label : workspace` in the `flat` one, so a flagged row from a different workspace stays distinguishable. The cell path (`cellForRow`) only has the node id, so it resolves
-    /// the session by id (and the workspace only in flagged mode, where the name is shown — tree mode
-    /// skips that O(n) scan); the reconcile path passes the already-loaded session + name (see
-    /// `rowLabel(for:workspaceName:)`) to stay off the O(n) lookups.
+    // the cell path has only the node id; the reconcile path passes the loaded session and name to skip these O(n) lookups
     private func rowLabel(forSession id: UUID) -> String {
         guard let session = store.session(withID: id) else { return "" }
         let workspaceName = flaggedLayout == .flat ? store.workspace(forSession: id)?.name ?? "" : ""
         return rowLabel(for: session, workspaceName: workspaceName)
+    }
+}
+
+private extension SidebarWorkspaceWeight {
+    var fontWeight: NSFont.Weight {
+        switch self {
+        case .light: .light
+        case .regular: .regular
+        case .medium: .medium
+        case .semibold: .semibold
+        case .bold: .bold
+        }
     }
 }

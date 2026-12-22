@@ -37,27 +37,6 @@ import Testing
 
     private static func config(_ text: String) -> HostIdentity.Output { .init(status: 0, stdout: Data(text.utf8)) }
 
-    @Test func configPrefersTheMatchAwareQueryAndPassesOnlyTheKnownConnectionFacts() throws {
-        let host = identity(sshd: ["-T": Self.config("port 2222\nauthorizedkeysfile .ssh/phones\n"), "-G": Self.config("port 22\n")])
-        let config = try #require(host.config(address: "100.64.1.2", port: 2222))
-        #expect(config.ports == [2222])
-        #expect(config.authorizedKeysFiles == [".ssh/phones"])
-        #expect(calls.withLock { $0 } == [["sshd", "-G"], ["sshd", "-G", "-T", "-C", "user=me,lport=2222,laddr=100.64.1.2"]])
-    }
-
-    @Test func configAsksAboutSshdsOwnPortAndLeavesANameOutOfTheLocalAddress() {
-        let host = identity(sshd: ["-T": Self.config("port 2200\n"), "-G": Self.config("port 2200\nport 22\n")])
-        _ = host.config(address: "mac.ts.net")
-        #expect(calls.withLock { $0.last } == ["sshd", "-G", "-T", "-C", "user=me,lport=2200"])
-    }
-
-    @Test func configFallsBackToGlobalSettingsAndThenToNothing() {
-        let fallback = identity(sshd: ["-T": .init(status: 255, stdout: Data()), "-G": Self.config("port 22\nport 2200\n")])
-        #expect(fallback.config()?.ports == [22, 2200])
-        #expect(identity().config() == nil)
-        #expect(identity(sshd: ["-G": Self.config("hostkey /etc/ssh/k\n")]).config() == nil)
-    }
-
     @Test(arguments: [
         (".ssh/authorized_keys .ssh/authorized_keys2", false),
         ("%h/.ssh/authorized_keys", false),
@@ -73,17 +52,37 @@ import Testing
         #expect(identity().keysFileRefusal(URL(fileURLWithPath: "/x"), config: nil) == nil)
     }
 
-    @Test(arguments: [("forcecommand none\n", nil), ("forcecommand /usr/libexec/sftp-server -l INFO\n", "/usr/libexec/sftp-server -l INFO"), ("", nil)])
-    func forceCommandIsReadUnlessNone(_ line: String, _ expected: String?) throws {
-        let config = try #require(HostIdentity.parseConfig(Data("port 22\n\(line)".utf8)))
-        #expect(config.forceCommand == expected)
+    @Test func runBoundedDrainsAFullStderrAndStdoutWithoutStallingTheChild() throws {
+        let output = try #require(HostIdentity.runBounded(["/bin/sh", "-c", "head -c 70000 /dev/zero >&2; head -c 70000 /dev/zero"]))
+        #expect(output.status == 0)
+        #expect(output.stderr.count == 70000 && output.stdout.count == 70000)
     }
 
-    @Test(arguments: [("permittunnel no\n", false), ("permittunnel point-to-point\n", true), ("permittunnel yes\n", true), ("", true)])
-    func permitTunnelIsOnUnlessNo(_ line: String, _ expected: Bool) throws {
-        let config = try #require(HostIdentity.parseConfig(Data("port 22\n\(line)".utf8)))
-        #expect(config.permitTunnel == expected)
+    #if os(macOS)
+    @Test(arguments: [false, true])
+    func theBundledTailscaleOffersItsDNSNameFirstFromAGUIProcess(brokenLauncher: Bool) throws {
+        defer { try? FileManager.default.removeItem(at: keys) }
+        let cli = keys.appendingPathComponent("Tailscale")
+        try Data(#"""
+        #!/bin/sh
+        if [ "$TAILSCALE_BE_CLI" = 1 ]; then
+            printf '%s\n' '{"Self":{"DNSName":"mac.example.ts.net."}}'
+        else
+            printf '%s\n' 'The Tailscale GUI failed to start'
+        fi
+        """#.utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+
+        let bundledRuns = Locked(0)
+        let host = HostIdentity(user: "me", home: "/Users/me") { argv in
+            if argv[0] == "tailscale", brokenLauncher { return .init(status: 1, stdout: Data()) }
+            guard argv[0] == "/Applications/Tailscale.app/Contents/MacOS/Tailscale" else { return nil }
+            guard bundledRuns.withLock({ $0 += 1; return $0 == 1 }) else { return nil }
+            return HostIdentity.runBounded([cli.path] + argv.dropFirst())
+        }
+        #expect(Array(host.addresses().prefix(2)) == ["mac.example.ts.net", HostIdentity.hostName()])
     }
+    #endif
 
     @Test func aCodeNamesOnlyTheHostKeysTheListenerPresented() {
         let pairing = identity(scanned: [Self.ed25519, Self.other]).pairing(address: "100.64.1.2", port: 2222, config: nil)
@@ -91,31 +90,27 @@ import Testing
         #expect(calls.withLock { $0.contains(["ssh-keyscan", "-T", "3", "-p", "2222", "100.64.1.2"]) })
     }
 
-    @Test func everyPresentedHostKeyIsAccepted() {
-        let pairing = identity(scanned: [Self.p256, Self.ed25519]).pairing(address: "mac.local", port: 22, config: nil)
-        #expect(pairing == .code(PairingCode(host: "mac.local", user: "me",
-                                             fingerprints: ["SHA256:ssh_host_ecdsa_key.pub", "SHA256:ssh_host_ed25519_key.pub"])))
-    }
-
-    @Test func noListenerAndAForeignListenerGiveTheFingerprintsToCheckByHand() {
-        let all = ["SHA256:ssh_host_ecdsa_key.pub", "SHA256:ssh_host_ed25519_key.pub"]
-        #expect(identity().pairing(address: "mac.local", port: 22, config: nil)
-            == .unconfirmed(.noListener(address: "mac.local", port: 22), fingerprints: all))
-        #expect(identity(scanned: [Self.other]).pairing(address: "mac.local", port: 2222, config: nil)
-            == .unconfirmed(.noUsableKey(address: "mac.local", port: 2222), fingerprints: all))
-    }
-
-    @Test func aListenerPresentingOnlyAnRSAKeyIsNotMistakenForNoListener() {
-        let pairing = identity(scanned: ["ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB"]).pairing(address: "mac.local", port: 22, config: nil)
-        #expect(pairing == .unconfirmed(.noUsableKey(address: "mac.local", port: 22),
-                                        fingerprints: ["SHA256:ssh_host_ecdsa_key.pub", "SHA256:ssh_host_ed25519_key.pub"]))
-    }
-
-    @Test func aListenerAnswersWithAKeyOfAnyTypeWhetherOrNotHostKeyFilesExist() throws {
-        try FileManager.default.removeItem(at: keys)
-        #expect(identity(scanned: ["ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB"]).answers(address: "127.0.0.1", port: 22))
-        #expect(!identity().answers(address: "127.0.0.1", port: 22))
-        #expect(!identity(scanned: [Self.ed25519]).answers(address: "-oProxyCommand=x", port: 22))
+    // macos writes sshd's host keys only on the first connection after Remote Login is turned on
+    @Test func keysTheFirstScanCreatesStillMakeACode() throws {
+        let empty = keys.appendingPathComponent("fresh")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        let pub = empty.appendingPathComponent("ssh_host_ed25519_key.pub")
+        let remoteLoginOn = Locked(false)
+        let identity = HostIdentity(user: "me", home: "/Users/me", keyDirectory: empty.path) { argv in
+            switch argv[0] {
+            case "ssh-keyscan":
+                guard remoteLoginOn.withLock({ $0 }) else { return nil }
+                try? Data("\(Self.ed25519) root@host\n".utf8).write(to: pub)
+                return HostIdentity.Output(status: 0, stdout: Data("host \(Self.ed25519)\n".utf8))
+            case "ssh-keygen": return HostIdentity.Output(status: 0, stdout: Data("256 SHA256:k root@host (ED25519)\n".utf8))
+            default: return nil
+            }
+        }
+        #expect(identity.pairing(address: "127.0.0.1", port: 22, config: nil)
+            == .unconfirmed(.noListener(address: "127.0.0.1", port: 22), fingerprints: []))
+        remoteLoginOn.withLock { $0 = true }
+        #expect(identity.pairing(address: "127.0.0.1", port: 22, config: nil)
+            == .code(PairingCode(host: "127.0.0.1", port: 22, user: "me", fingerprints: ["SHA256:k"])))
     }
 
     @Test(arguments: ["-oProxyCommand=touch /tmp/x", "a,b", "10.0.0.0/8", "mac local"])
@@ -124,48 +119,17 @@ import Testing
         #expect(!calls.withLock { $0.contains { $0.first == "ssh-keyscan" } })
     }
 
-    @Test func configuredHostKeysReplaceTheDirectoryAndMissingOnesGiveNoCode() {
-        let configured = HostIdentity.Config(ports: [22], hostKeys: [keys.appendingPathComponent("ssh_host_ed25519_key").path],
-                                             authorizedKeysFiles: [])
-        #expect(identity(scanned: [Self.p256]).pairing(address: "h", port: 22, config: configured)
-            == .unconfirmed(.noUsableKey(address: "h", port: 22), fingerprints: ["SHA256:ssh_host_ed25519_key.pub"]))
-        let missing = HostIdentity.Config(ports: [22], hostKeys: ["/nonexistent/key"], authorizedKeysFiles: [])
-        #expect(identity(scanned: [Self.p256]).pairing(address: "h", port: 22, config: missing) == .unconfirmed(.noKeyFiles, fingerprints: []))
-    }
-
-    @Test func theTailscaleNameComesFirst() {
-        let host = identity(tailscale: #"{"Self":{"DNSName":"mac.tail1234.ts.net."}}"#)
-        #expect(host.addresses().first == "mac.tail1234.ts.net")
-        #expect(identity().addresses().first == HostIdentity.hostName())
-        #expect(!identity().addresses().contains { $0 == "127.0.0.1" || $0 == "::1" || $0.hasPrefix("fe80") || $0.hasPrefix("169.254.") })
-    }
-
-    @Test func aFixtureConfigIsReadByEverySshdQueryAndOffersLoopbackWithoutListenAddresses() {
-        let calls = calls
-        let host = HostIdentity(user: "me", home: "/tmp/f", keyDirectory: "/tmp/f", sshdConfig: "/tmp/f/sshd_config") { argv in
+    @Test func aServingSshdAnswersEveryQueryFromItsProgramAndConfig() {
+        let calls = Locked([[String]]())
+        let custom = HostIdentity(user: "me", home: "/Users/me") { argv in
             calls.withLock { $0.append(argv) }
-            return argv[0] == "sshd" ? Self.config("port 2422\n") : nil
-        }
-        #expect(host.config()?.ports == [2422])
-        #expect(calls.withLock { $0 } == [["sshd", "-f", "/tmp/f/sshd_config", "-G"],
-                                          ["sshd", "-f", "/tmp/f/sshd_config", "-G", "-T", "-C", "user=me,lport=2422"]])
-        #expect(host.addresses() == ["127.0.0.1"])
-    }
-
-    @Test func aFixtureConfigOffersTheAddressesItsSshdListensOn() {
-        let host = HostIdentity(user: "me", home: "/tmp/f", keyDirectory: "/tmp/f", sshdConfig: "/tmp/f/sshd_config") { argv in
-            argv[0] == "sshd" ? Self.config("port 2422\nlistenaddress 127.0.0.1:2422\nlistenaddress 192.168.1.33:2422\n"
-                + "listenaddress [fd00::5]:2422\nlistenaddress 192.168.1.33:2423\nlistenaddress 0.0.0.0:2422\nlistenaddress [::]:2422\n") : nil
-        }
-        #expect(host.config()?.listenAddresses == ["127.0.0.1", "192.168.1.33", "fd00::5", "192.168.1.33", "0.0.0.0", "::"])
-        #expect(host.addresses() == ["127.0.0.1", "192.168.1.33", "fd00::5"])
-    }
-
-    @Test func aFixtureListeningOnlyOnWildcardsOffersLoopback() {
-        let host = HostIdentity(user: "me", home: "/tmp/f", keyDirectory: "/tmp/f", sshdConfig: "/tmp/f/sshd_config") { argv in
-            argv[0] == "sshd" ? Self.config("port 2422\nlistenaddress 0.0.0.0:2422\nlistenaddress [::]:2422\n") : nil
-        }
-        #expect(host.addresses() == ["127.0.0.1"])
+            return argv[0] == "/opt/homebrew/sbin/sshd" ? Self.config("port 2222\n") : nil
+        }.serving(sshd: "/opt/homebrew/sbin/sshd", config: "/opt/homebrew/etc/ssh/sshd_config")
+        #expect(custom.config()?.ports == [2222])
+        #expect(calls.withLock { $0 } == [["/opt/homebrew/sbin/sshd", "-f", "/opt/homebrew/etc/ssh/sshd_config", "-G"],
+                                          ["/opt/homebrew/sbin/sshd", "-f", "/opt/homebrew/etc/ssh/sshd_config", "-G", "-T", "-C",
+                                           "user=me,lport=2222"]])
+        #expect(custom.serving(sshd: "/opt/homebrew/sbin/sshd", config: nil).sshdConfig == nil)
     }
 }
 #endif

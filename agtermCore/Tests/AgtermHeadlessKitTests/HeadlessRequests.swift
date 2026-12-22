@@ -222,6 +222,34 @@ enum HeadlessRequests {
         request(.pickOpen, target: target) { $0.items = [ControlPickItem(id: "a", label: "A")] },
         request(.pickResult, target: target),
         request(.pickCancel, target: target),
+        request(.sessionCloseChecked, target: target) { $0.expectCompanions = [] },
+        request(.sessionSnooze, target: target) { $0.until = 1 },
+        request(.sessionUnsnooze, target: target),
+        request(.sessionOverlayPage, target: target),
+        request(.sidebarWorkspaceWeight) { $0.mode = "bold" },
+        request(.sidebarPanelOpen) { $0.html = "/tmp/panel.html" },
+        request(.sidebarPanelClose),
+        request(.sidebarPanelReload),
+        request(.sidebarPanelCollapse),
+        request(.sidebarPanelExpand),
+        request(.sidebarProjectionSet) {
+            $0.name = "p"
+            $0.sessions = []
+        },
+        request(.sidebarProjectionShow) { $0.name = "p" },
+        request(.sidebarProjectionDelete) { $0.name = "p" },
+        request(.windowRemoteReconnect, target: target),
+        request(.sessionReconnect, target: target),
+        request(.keymapRunPane, target: target) {
+            $0.name = "c"
+            $0.paneID = "p"
+        },
+        request(.remoteList),
+        request(.insert) {
+            $0.window = target
+            $0.ask = "a"
+            $0.text = "t"
+        },
     ]
 
     static func request(_ cmd: Command, target: String? = nil,

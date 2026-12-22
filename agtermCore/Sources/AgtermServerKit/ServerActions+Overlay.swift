@@ -58,10 +58,10 @@ extension ServerActions {
         switch streams.handOver(overlay, in: session, options: checked) {
         case .opened:
             return ControlResponse(ok: true, result: ControlResult(id: session.id.uuidString, pageID: overlay.id.uuidString))
-        case .local: return ControlResponse(ok: false, error: "no connected Mac to show the page")
+        case .local: return ControlResponse(ok: false, error: "no connected Mac or phone to show the page")
         case .slotTaken: return ControlResponse(ok: false, error: options.pane == nil ? "overlay already open" : PaneOverlayError.alreadyOpen)
         case .paneMissing: return ControlResponse(ok: false, error: PaneOverlayError.paneNotVisible)
-        case .unsupported: return ControlResponse(ok: false, error: "the connected Mac cannot show this page")
+        case .unsupported: return ControlResponse(ok: false, error: "the connected Mac or phone cannot show this page")
         case .loopback:
             return ControlResponse(ok: false, error: "a loopback url names agterm-server's host, so the Mac presenting the session cannot load it")
         case .tooLarge: return ControlResponse(ok: false, error: OverlayHtmlError.remoteTooLarge)
@@ -106,8 +106,8 @@ extension ServerActions {
 
     static func pageOverlay(_ page: HtmlSource, options: ControlSessionOverlayOpenOptions) -> HtmlOverlay {
         HtmlOverlay(source: page, navigation: options.navigation, javascript: options.javascript, acceptFiles: options.acceptFiles,
-                    chromeless: options.chromeless, persistent: options.persistent, browse: options.browse, clicked: options.clicked, textLog: options.textLog,
-                    markdownLinks: options.markdownLinks, imagePixels: options.imagePixels)
+                    chromeless: options.chromeless, persistent: options.persistent, browse: options.browse, esc: options.esc,
+                    clicked: options.clicked, textLog: options.textLog, markdownLinks: options.markdownLinks, imagePixels: options.imagePixels)
     }
 
     /// setSessionOverlayVisibility hides or shows the pages shown on the presenting Mac, as a Mac origin does; a program
@@ -225,7 +225,8 @@ extension ServerActions {
         case .wrap(let mode): if case .failure(let refused) = store.setTextWrap(session.id, pane: pane, mode: mode) { failure = refused.message }
         case .expand(let mode): if case .failure(let refused) = store.setTextExpand(session.id, pane: pane, mode: mode) { failure = refused.message }
         case .search: if case .failure(let refused) = store.textSearchPage(session.id, pane: pane) { failure = refused.message }
-        case .changes, .files: if case .failure(let refused) = store.textChangesPage(session.id, pane: pane) { failure = refused.message }
+        case .changes: if case .failure(let refused) = store.textChangesPage(session.id, pane: pane) { failure = refused.message }
+        case .files: if case .failure(let refused) = store.textFilesPage(session.id, pane: pane) { failure = refused.message }
         }
         return ControlResponse(ok: false, error: failure)
     }

@@ -4,6 +4,10 @@ import agtermCore
 /// The streams themselves are agtermCore's `PresentationStreamHost`, shared with agterm-server; this Mac adds the
 /// store wiring and its respawn generations.
 extension ControlServer: PresentationStreamHost {
+    var phoneAppearance: PresentationAppearance {
+        settingsModel.settings.phonesUseTheme == true ? GhosttyApp.shared.presentationAppearance : .empty
+    }
+
     /// Answers `zmx.present`. The stream itself starts only after this reply is on the wire.
     func openPresentation(session target: String) -> ControlResponse {
         // a session in its undo grace keeps its stream, and one removed for good is answered `ended` on it
@@ -49,15 +53,13 @@ extension ControlServer: PresentationStreamHost {
             self?.pendingPageClaims = self?.pendingPageClaims.filter { $0.value.page != page } ?? [:]
             self?.pageServeStreams.removeValue(forKey: page)?.shutdown()
         }
-        HtmlOverlayReleases.shared.onReplicaRelease = { [weak self] local, origin in self?.replicaPageReleased(local, origin: origin) }
-        presentationHub.onRename = { [weak self] session, name in
-            self?.library.store(forSession: session)?.renameFromViewer(session, to: name)
-        }
+        HtmlOverlayReleases.shared.onReplicaRelease = { [weak self] local, _ in self?.replicaPageReleased(local) }
         overlayJobs.onFinished = { [weak self] job in
             self?.pendingJobCancels.remove(job.id)
             self?.library.store(forSession: job.session)?.finishRemoteOverlay(job)
         }
         library.presentationHub = presentationHub
+        presentationHub.publishAppearance(phoneAppearance)
         for entry in library.windows {
             guard let store = library.store(for: entry.id) else { continue }
             store.presentationHub = presentationHub
@@ -71,9 +73,6 @@ extension ControlServer: PresentationStreamHost {
             }
             store.onRemoteRowPromoted = { [weak self] session in MainActor.assumeIsolated { self?.remoteRowPromoted(session) } }
             store.onReplicaPageChanged = { [weak self] page in MainActor.assumeIsolated { self?.replicaPageChanged(page) } }
-            store.onRemoteSessionRenamed = { [weak self] id, name in
-                MainActor.assumeIsolated { _ = self?.remoteClients[id]?.rename(name) }
-            }
         }
         dropOrphanedPresentationStreams()
         resumeRestoredAttachedRows()

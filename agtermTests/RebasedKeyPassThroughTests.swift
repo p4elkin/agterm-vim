@@ -34,7 +34,7 @@ final class RebasedKeyPassThroughTests: XCTestCase {
     }
 
     func testControlTabReachesTheIDE() throws {
-        let switcher = SessionSwitcher(library: library, canSwitch: { false })
+        let switcher = SessionSwitcher(actions: actions)
         let event = try key("\t", keyCode: 48, flags: .control)
         XCTAssertFalse(try consumed(ide: true) { switcher.handleKeyDown(event) })
         XCTAssertTrue(try consumed(ide: false) { switcher.handleKeyDown(event) })

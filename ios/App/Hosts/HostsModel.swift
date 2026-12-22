@@ -14,7 +14,7 @@ final class HostsModel {
     private(set) var sessions: [Host.ID: HostSessions] = [:]
     /// opening is the host a tapped alert opens; the host list shows it and clears it.
     var opening: Host.ID?
-    /// showing is the session whose terminal is on screen, kept by the host list.
+    /// showing is the session on screen, its terminal or its page, kept by the host list.
     @ObservationIgnored var showing: (host: Host.ID, session: UUID)?
 
     @ObservationIgnored private var keySource: DeviceKeySource?
@@ -65,7 +65,7 @@ final class HostsModel {
         sync()
     }
 
-    /// banners tells whether an alert arriving while the app is open shows: not for the terminal already on screen.
+    /// banners tells whether an alert arriving while the app is open shows: not for the session already on screen.
     func banners(_ alert: PushAlert) -> Bool {
         showing?.host != alert.host || showing?.session != alert.session
     }
@@ -117,8 +117,8 @@ final class HostsModel {
     }
 
     /// pairing makes the one pairing the app runs at a time; the scene suspends and resumes it with the links.
-    func pairing(_ code: PairingCode) throws -> Pairing {
-        let pairing = Pairing(code: code, store: store, keys: try keys(), deviceName: UIDevice.current.name) { [weak self] in
+    func pairing(_ code: PairingCode, name: String) throws -> Pairing {
+        let pairing = Pairing(code: code, store: store, keys: try keys(), deviceName: name) { [weak self] in
             self?.sync()
             self?.alerts()
         }
@@ -128,11 +128,13 @@ final class HostsModel {
 
     /// scene keeps the links up only while the app is in front. An inactive scene, as under a Face ID or permission
     /// prompt, keeps whatever attempt is running; backgrounding ends it, and coming back starts one fresh. A shown pane
-    /// is handed back, and its host told the phone left it and any pane just closed, before its link goes; a return to
+    /// is left, and its host told the phone left it and any pane just closed, before its link goes; a return to
     /// the front in the meantime keeps the link.
     func scene(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            // a launch while the phone is locked cannot read the key, which leaves stored hosts without links
+            sync()
             foreground = true
             sceneChanges += 1
             alerts()
@@ -169,7 +171,7 @@ final class HostsModel {
     /// backgroundTask asks UIKit for the time `work` needs; when it runs out first, `finish` runs anyway.
     static func backgroundTask(_ work: @escaping @MainActor () async -> Void, _ finish: @escaping @MainActor () -> Void) {
         let done = Once<Void>()
-        let task = UIApplication.shared.beginBackgroundTask(withName: "agterm.handback") { done.fire(()) }
+        let task = UIApplication.shared.beginBackgroundTask(withName: "agterm.leave") { done.fire(()) }
         Task { @MainActor in
             Task { @MainActor in
                 await work()

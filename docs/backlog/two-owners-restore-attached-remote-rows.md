@@ -33,3 +33,8 @@ Upstream #1072/#1082 (saved pane leads) and #1073 (followed companions) save the
 `WorkspaceSnapshot.attached`, which skips book rows. The fork now keeps both in `RemoteRowBook.Record` (`leads`,
 `followedCompanions`, `companionsBaselined`) and restores them with the row. That is one more field set the two
 owners each carry, which is this item's cost growing.
+
+## 2026-12-22 merge: snooze and the origin's name, now carried by the book
+
+Upstream #1274 and #1196 save a snooze and the origin's name in `WorkspaceSnapshot.attached`.
+`RemoteRowBook.Record` now carries both too, and `AppStore.restoreBookState` applies them.

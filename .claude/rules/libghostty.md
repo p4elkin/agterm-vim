@@ -34,7 +34,7 @@ paths:
   the free, which is what joins the render thread. The current pin carries the upstream fix, so this is
   defence against building on a libghostty that does not — keep it even though it looks redundant.
 - `ghostty_surface_set_occlusion(false)` stops hidden rendering and releases the Metal swap chain on the
-  current pin. Drive it from `deckOnScreen`, not `deckVisible`: dashboard cells and passive HUDs paint while
+  current pin. Drive it from `deckOnScreen`, not `deckVisible`: dashboard cells paint while
   non-interactive, and `deckVisible`'s quick-terminal `holdsKey` term is focus ownership, not visibility —
   the inset panel leaves panes on screen. A detached quick/scratch/split host is hidden regardless of its
   last deck value, and the ordered-out quick panel clears `deckOnScreen` itself since `orderOut` keeps
@@ -68,7 +68,6 @@ paths:
   `GhosttyConfigText` owns ghostty's quote, empty-reset and last-valid-wins rules for those keys.
   Selected rows use selection background/foreground, black/white luminance text over a background with no
   foreground, and the theme foreground for both when neither is set.
-  Tint borderless New Session through `.tint`; its label ignores foreground style.
 - Pass `theme = light:X,dark:Y` raw. The pinned libghostty supports conditional themes, but
   `set_color_scheme` does not re-resolve the theme: it changes conditional state and emits an
   unhandled soft reload. agterm must set app and surface schemes, then call `update_config`.
@@ -114,13 +113,15 @@ paths:
   `Contents/Resources/terminfo`. Never set `TERMINFO`; libghostty derives and overwrites it at spawn.
 - Sessions own surfaces. The eager detail deck mounts every session once in a ZStack and toggles only
   opacity, hit testing, and active state. Rehosting through identity changes invalidates Metal drawables.
-  The one exception is an asleep remote row ([[control-api]], Sleeping remote rows): `deckHostsSurface`
+The one exception is an asleep remote row ([[control-api]], Sleeping remote rows): `deckHostsSurface`
   hosts neither of its panes, while its scratch and overlay hosts stay, and the observed `asleep` remounts
   them on wake. A sleep also bumps `primaryRespawns`, so a sleep and a wake with no SwiftUI update between
   them still remount the primary host.
+- A focused hidden split shows the right pane alone and mounts an unrealized primary unseen behind it, so the
+  primary launches, takes its pacer turn, and a right-pane exit collapses to it (`closeSplitPane` reads `surface`).
 - `dismantleNSView` is a no-op. Every close, pane swap and sleep frees through `retireSurface` (scripts/ghostty-patches
   0003); `destroySurface` is the synchronous free. Both run `releaseCallbacksAndFiles` before the free: it reads
-  the overlay exit status, deletes the HUD body file, then nils every store-capturing callback to break the
+  the overlay exit status, then nils every store-capturing callback to break the
   store/session/surface/closure cycle, so none of it waits on a retired surface.
   `releaseForSleep` claims the exit and nils `onExitHeld` / `onExit` before it retires, or a held exit queued
   earlier would forget the woken pane's lead.
@@ -147,10 +148,14 @@ paths:
   delete therefore calls the store's `launchPaneDrop`, wired to `SpawnPacer.discard`, so the key is
   dropped even when no view exists. A new removal path owes the same call; a drop after a view's teardown
   is harmless.
-- `ghostty_surface_new` returns NULL for as long as the DISPLAY is asleep, with a valid backing size —
-  measured 21 consecutive failures over 40s, then success within ~2s of wake while the screen was still
-  LOCKED. Unlock is irrelevant; display wake is the earliest moment creation can succeed, so retrying
-  during sleep is pure spin. Nothing in the deck re-attempts on its own: every other retry path rides
+- On Ghostty `4dcb09a` (#416), `ghostty_surface_new` returned NULL for as long as the DISPLAY was asleep,
+  with a valid backing size — measured 21 consecutive failures over 40s, then success within ~2s of wake
+  while the screen was still LOCKED. In that measurement unlock was irrelevant and display wake was the
+  earliest moment creation succeeded, so retrying during sleep was pure spin.
+  On `83fb956` (2026-12-17) a Live-mode session created 16 s into display sleep, screen locked, appeared
+  in the activity catalog in the same second with `realized` true and echoed typed input before the wake.
+  Why the two differ is unproven, and hours of display sleep are unmeasured on `83fb956`.
+  Nothing in the deck re-attempts on its own: every other retry path rides
   SwiftUI layout, which does not run for an off-display window, so `updateNSView` never fires. That is why
   a session a scheduled job creates overnight realized no surface and never ran its `--command`, while
   `session.new` had already answered `ok` (#416). `SystemWakeObserver` posts `.agtermScreensDidWake` and
@@ -221,7 +226,8 @@ paths:
   view holds first responder, because `inputContext` resolves to the shared context and discarding from a
   background pane would abandon whichever view is really composing.
 - Never change the `sessionDetail` ZStack shape for per-session toggles; doing so rehosts `NSSplitView`
-  into the titlebar. Search bar is a `detailPane` top-trailing overlay, above deck, scratch, and overlays.
+  into the titlebar. Search bar is a `detailPane` overlay at the searched pane's top right corner, hidden while a
+  page or program covers that pane (`Session.searchSurfaceCovered`).
   Overlay panel stays in an always-present `sessionDetail` overlay preference layer whose internal
   content changes.
 - The boundary is the arranged subview, not what it contains. Inside one, a constant-shape ZStack may swap
@@ -455,8 +461,7 @@ paths:
   runloop turn re-reading live hover state: a replacement lands after a synchronous `.set()` returns, and a
   deferred pass that captured hover instead strands the shape over live terminal.
 - Reproduce manually with stacked sessions and `printf '\033]22;crosshair\007'`. What libghostty asks for
-  is verified by eye. The divider writer is not: `SplitRatioAccessorTests` drives `mouseMoved` and asserts
-  `NSCursor.current`, so its gates are pinned and must stay that way.
+  and what the divider paints are both verified by eye.
 
 ## OSC 52 clipboard
 

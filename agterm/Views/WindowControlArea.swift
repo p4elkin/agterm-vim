@@ -25,15 +25,63 @@ struct WindowControlArea: View {
     }
 
     final class TitlebarControlView: NSView {
+        private struct Press {
+            let pointer: NSPoint
+            let origin: NSPoint
+            var following = false
+        }
+
+        private static let dragSlop: CGFloat = 3
+        private var press: Press?
+
         override var mouseDownCanMoveWindow: Bool { false }
 
+        // otherwise AppKit can use the first press just to raise an inactive window
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { event?.type == .leftMouseDown }
+
         override func mouseDown(with event: NSEvent) {
+            press = nil
             if event.clickCount == 2 {
                 performTitlebarDoubleClickAction()
                 return
             }
+            guard let window else { return }
+            press = Press(pointer: window.convertPoint(toScreen: event.locationInWindow), origin: window.frame.origin)
             // a single click that turns into a drag moves the window; a plain click returns at once.
-            window?.performDrag(with: event)
+            window.performDrag(with: event)
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willMoveNotification, object: nil)
+            guard let newWindow else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(systemDragStarted),
+                                                   name: NSWindow.willMoveNotification, object: newWindow)
+        }
+
+        /// macOS can refuse `performDrag` without telling the app (FB25207761). Accepted and refused drags both
+        /// deliver `mouseDragged`, so only `willMove` says AppKit is moving the window and this view must not.
+        @objc private func systemDragStarted(_: Notification) {
+            press = nil
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, let press, !window.styleMask.contains(.fullScreen) else { return }
+            // the event's own position: the live one can already be past the release when the main thread is behind
+            let pointer = event.cgEvent?.unflippedLocation ?? NSEvent.mouseLocation
+            let dx = pointer.x - press.pointer.x, dy = pointer.y - press.pointer.y
+            guard press.following || hypot(dx, dy) > Self.dragSlop else { return }
+            self.press?.following = true
+            var origin = NSPoint(x: press.origin.x + dx, y: press.origin.y + dy)
+            // the display under the pointer, not `window.screen`, which would hold the window below a display above
+            if let screen = NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }) {
+                origin.y = min(origin.y, screen.visibleFrame.maxY - window.frame.height)
+            }
+            window.setFrameOrigin(origin)
+        }
+
+        override func mouseUp(with _: NSEvent) {
+            press = nil
         }
 
         /// Mirror AppKit's native title-bar double-click by honoring Desktop & Dock ▸ "Double-click a
@@ -42,16 +90,10 @@ struct WindowControlArea: View {
         /// the macOS default (Zoom), so an untouched system reads `nil` here and still zooms. Read live on
         /// each double-click, so a setting change needs no relaunch. "Fill" maps to `zoom`, the closest
         /// standard NSWindow action (true Fill uses the newer window-tiling APIs); zoom matches the
-        /// `window.zoom` control command, while the plain green button does native full screen. The UITest
-        /// env override `AGTERM_UITEST_DOUBLECLICK_ACTION` takes precedence so the gesture tests are
-        /// hermetic regardless of the host's setting; it rides the environment because launch arguments
-        /// trip the macOS 15+ no-window-at-launch bug (FB11763863, see `ui-tests.md`). Production never
-        /// sets it and falls through to the live system default.
+        /// `window.zoom` control command, while the plain green button does native full screen.
         private func performTitlebarDoubleClickAction() {
             guard let window else { return }
-            let action = ProcessInfo.processInfo.environment["AGTERM_UITEST_DOUBLECLICK_ACTION"]
-                ?? UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")
-            switch action {
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
             case "Minimize":
                 window.performMiniaturize(nil)
             case "None":

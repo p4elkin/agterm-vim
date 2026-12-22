@@ -46,6 +46,8 @@ final class HostLink {
     private static let logger = Logger(subsystem: "com.umputun.agterm.ios", category: "link")
 
     private(set) var state = State.idle
+    /// failure is why the last dial failed while the link keeps dialing; nil once it connects, stops or is suspended.
+    private(set) var failure: String?
     let host: Host
     /// onConnected runs each time a connection comes up, so the streams over it can open again.
     @ObservationIgnored var onConnected: () -> Void = {}
@@ -89,6 +91,7 @@ final class HostLink {
         attempt = nil
         closeParent()
         everConnected = false
+        failure = nil
         if case .stopped(let reason) = state, reason != .presenceNeeded { return }
         state = .idle
     }
@@ -106,11 +109,17 @@ final class HostLink {
     /// run runs one command, its deadline covering the wait for a slot, the channel open and the reply. A command whose
     /// task is cancelled before it is sent never runs. `stdin` is the command's whole input.
     func run(_ argv: [String], deadline: TimeInterval, stdin: Data? = nil) async -> (status: Int32, stdout: String) {
-        guard let command = RemoteCommand(argv: argv), let parent else { return (-1, "") }
+        (try? await attempt(argv, deadline: deadline, stdin: stdin)) ?? (-1, "")
+    }
+
+    /// attempt is `run` that throws the error `run` turns into `-1`.
+    func attempt(_ argv: [String], deadline: TimeInterval? = nil, stdin: Data? = nil) async throws -> (status: Int32, stdout: String) {
+        guard let command = RemoteCommand(argv: argv) else { throw LinkError.closed("not a remote command") }
+        guard let parent else { throw LinkError.closed("not connected") }
         let budget = budget
         do {
-            return try await Deadline.bounded(deadline, sleep: timing.sleep, error: .timedOut("run")) {
-                guard await budget.queueOneShot() else { throw LinkError.closed("no slot") }
+            return try await Deadline.bounded(deadline ?? timing.run, sleep: timing.sleep, error: .timedOut("run")) {
+                guard await budget.queue(.oneShot) else { throw LinkError.closed("no slot") }
                 do {
                     let result = try await parent.run(command, stdin: stdin)
                     await budget.release(.oneShot)
@@ -122,7 +131,7 @@ final class HostLink {
             }
         } catch {
             Self.logger.notice("run failed: \(String(describing: error), privacy: .public)")
-            return (-1, "")
+            throw error
         }
     }
 
@@ -191,12 +200,67 @@ final class HostLink {
         return link
     }
 
+    /// pageLink is a page channel running `argv` once `start` is called; it waits for a free page slot rather than being
+    /// refused, and the origin's claim deadline bounds that wait.
+    func pageLink(_ argv: [String]) -> PageLink {
+        PageLink { [weak self] link in self?.openPage(argv, link) }
+    }
+
+    /// pageForward is a forward to `page` over the current connection, nil with no connection, a page off the host's
+    /// loopback or no free local port.
+    func pageForward(_ page: ForwardedPage, onRefused: @escaping @Sendable () -> Void) -> PhoneForward? {
+        parent.flatMap { PhoneForward(page, over: $0, onRefused: onRefused) }
+    }
+
+    /// KeyUpgrade is the host's answer to `upgradeKey`.
+    enum KeyUpgrade {
+        case changed, current, failed
+    }
+
+    /// upgradeKey asks the host to give this phone's key line the current options. sshd applies them only at the next
+    /// authentication, so a changed line redials the connection it was asked over, unless that one was since dropped.
+    func upgradeKey() async -> KeyUpgrade {
+        guard let argv = try? RemoteSession.phoneUpgradeCommand(host: host.address, key: keys.publicKeyLine) else { return .failed }
+        let current = generation
+        let reply = await run(argv)
+        guard reply.status == 0 else { return .failed }
+        switch reply.stdout.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "changed":
+            if current == generation, parent != nil { retry() }
+            return .changed
+        case "current": return .current
+        default: return .failed
+        }
+    }
+
+    private func openPage(_ argv: [String], _ link: PageLink) {
+        guard let parent, let command = RemoteCommand(argv: argv) else { return link.fail(parent == nil ? "no connection" : "bad command") }
+        let (budget, timing, current) = (budget, timing, generation)
+        let (events, gate) = (link.events, link.gate)
+        link.opening = Task { [weak self] in
+            guard await budget.queue(.page) else { return link.fail("no page slot") }
+            link.holdSlot { budget.release(.page) }
+            Task { [weak self] in
+                await timing.sleep(timing.open)
+                guard link.isOpening else { return }
+                link.fail(String(describing: LinkError.timedOut("open")))
+                self?.connectionLost(current)
+            }
+            do {
+                link.attach(try await parent.openChild(command: command.line, pty: command.pty, events: events, gate: gate))
+            } catch {
+                link.fail(String(describing: error))
+            }
+        }
+    }
+
     private func dial(after delay: TimeInterval) {
         attempt?.cancel()
         generation += 1
         let current = generation
         if case .stopped = state { state = .connecting }
         if state == .idle { state = .connecting }
+        if state == .connected { state = .reconnecting }
         attempt = Task { [host, keys, timing] in
             if delay > 0 { await timing.sleep(delay) }
             guard !Task.isCancelled, current == self.generation else { return }
@@ -224,6 +288,7 @@ final class HostLink {
         budget = ChannelBudget()
         failures = 0
         everConnected = true
+        failure = nil
         state = .connected
         seen(Date())
         onConnected()
@@ -244,14 +309,17 @@ final class HostLink {
         attempt = nil
         if (error as NSError).domain == LAError.errorDomain {
             keys.forget()
+            failure = nil
             state = .stopped(.presenceNeeded)
             return
         }
         if let reason = error as? LinkError, reason.waitsForUser {
+            failure = nil
             state = .stopped(reason)
             return
         }
         Self.logger.notice("dial failed: \(String(describing: error), privacy: .public)")
+        failure = LinkFailure.words(error)
         failures += 1
         state = everConnected ? .reconnecting : .unreachable
         dial(after: RemoteRetryBackoff.delay(afterFailures: failures))

@@ -18,6 +18,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [project-launcher](project-launcher/) | pick a project anywhere — or type "project + prompt" — and get a session in its workspace | 0.19.0, jq | [@x9x9x9x9x9x91](https://github.com/x9x9x9x9x9x91) |
 | [project-session-picker](project-session-picker/) | pick an agterm session or zoxide folder with Television, reusing the folder's session | 0.39.0, zsh, jq, zoxide, Television | [@sysradium](https://github.com/sysradium) |
 | [project-switcher](project-switcher/) | show only one project's workspaces in the sidebar | 0.18.0, jq | [@umputun](https://github.com/umputun) |
+| [recent-projection](recent-projection/) | one chord switches the sidebar to the sessions with a recent status and keeps the list current | 0.49.0, jq | [@umputun](https://github.com/umputun) |
 | [session-snapshot](session-snapshot/) | snapshot every open session into a browsable page, close them, and restore any one later with its own Claude conversation | 0.7.1, jq, python3 | [@ne0r0mancer](https://github.com/ne0r0mancer) |
 | [window-per-project](window-per-project/) | park every other window in the Dock and raise one | 0.17.1, jq | [@umputun](https://github.com/umputun) |
 | [window-switcher](window-switcher/) | jump to a window by number, or pick one with its waiting sessions in view | 0.28.0, jq | [@anadale](https://github.com/anadale) |
@@ -41,7 +42,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [agent-reset](agent-reset/) | one chord clears the pane's Claude Code or codex run, and nothing when neither is running | 0.26.0, python3, Claude Code or Codex | [@umputun](https://github.com/umputun) |
 | [annotate-claude-replies](annotate-claude-replies/) | mark up Claude's answers in revdiff and send the notes back | 0.13.0, revdiff, python3, Claude Code | [@p4elkin](https://github.com/p4elkin) |
 | [annotate-document](annotate-document/) | review a plan, a document, an HTML page or a draft as a rendered page, answer Claude Code's questions on it, and hand the notes back | 0.38.1, python3, Claude Code | [@umputun](https://github.com/umputun) |
-| [annotate-in-plannotator-tui](annotate-in-plannotator-tui/) | mark up what a pane printed, or Claude's newest reply, in plannotator-tui and send the notes back | 0.26.2, plannotator-tui, python3, Claude Code for replies | [@pySilver](https://github.com/pySilver) |
+| [annotate-in-plannotator-tui](annotate-in-plannotator-tui/) | mark up what a pane printed, or the newest reply from Claude Code or Codex, and send the notes back | 0.26.2 (0.45.0 for Codex replies), plannotator-tui, python3, Claude Code or Codex for replies | [@pySilver](https://github.com/pySilver) |
 | [annotate-pane-output](annotate-pane-output/) | mark up what the pane just printed in revdiff and send the notes back to whatever is running there | 0.45.0, revdiff, python3 | [@umputun](https://github.com/umputun) |
 | [antigravity-agent-status](antigravity-agent-status/) | Antigravity CLI sessions report active, blocked, and completed onto their sidebar row | 0.7.1, Antigravity CLI | [@stn1slv](https://github.com/stn1slv) |
 | [backlog-picker](backlog-picker/) | pick one of the repo's written-down deferred items and hand it to the agent in the pane | 0.20.2, python3, Claude Code | [@umputun](https://github.com/umputun) |
@@ -60,13 +61,14 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [kimi-agent-status](kimi-agent-status/) | Kimi Code sessions report agent status onto their sidebar row | 0.3.1, Kimi Code | [@x9x9x9x9x9x91](https://github.com/x9x9x9x9x9x91) |
 | [kiro-agent-status](kiro-agent-status/) | Kiro CLI sessions report active, blocked, and completed onto their sidebar row | 0.7.1, Kiro CLI | [@bitcldr](https://github.com/bitcldr) |
 | [long-commands-status](long-commands-status/) | wrap any long shell command so the row reports active while it runs and completed or blocked when it finishes | 0.17.0 | [@Rulexec](https://github.com/Rulexec) |
-| [multi-agent-git-info](multi-agent-git-info/) | combine Claude Code and Codex Git state on one sidebar line | 0.40.0, python3, git, Claude Code and/or Codex | [@megabyde](https://github.com/megabyde) |
+| [multi-agent-git-info](multi-agent-git-info/) | combine Claude Code, Codex, and Copilot CLI Git state on one sidebar line | 0.40.0, python3, git, Claude Code, Codex, and/or Copilot CLI | [@megabyde](https://github.com/megabyde) |
 | [named-companion](named-companion/) | one chord duplicates the session as a tinted companion named from a dialog, or by its Claude Code when left blank | 0.39.0, python3 | [@umputun](https://github.com/umputun) |
 | [remote-claude-session](remote-claude-session/) | one chord runs Claude Code in a tmux session on a remote host, reconnecting and reporting status onto its own tab | 0.22.0, jq, ssh, tmux, Claude Code | [@andr81](https://github.com/andr81) |
 | [scheduled-jobs](scheduled-jobs/) | an agent installs cronn, schedules and reports on jobs, and jobs can open agterm sessions running an agent on a prompt | 0.37.0, Homebrew, jq, Claude Code | [@umputun](https://github.com/umputun) |
 | [session-context-nudge](session-context-nudge/) | Claude Code keeps the title bar saying what the session is working on | 0.26.0, jq, Claude Code | [@umputun](https://github.com/umputun) |
 | [status-announcer](status-announcer/) | demo: speak agent status changes from a dedicated session | 0.16.0, jq | [@umputun](https://github.com/umputun) |
 | [subagent-status](subagent-status/) | the row counts a Claude Code session's subagents, stays active until the last one finishes, and a chord pages one's transcript | 0.40.0, Claude Code | [@bubakanov](https://github.com/bubakanov) |
+| [teleport-session](teleport-session/) | move a running Claude Code session, with its worktree and conversation, to another Mac or an agterm-server host, or from one to this Mac | 0.47.0, python3, git, ssh, Claude Code | [@umputun](https://github.com/umputun) |
 | [truthful-agent-lights](truthful-agent-lights/) | the row reports what is still running after the turn ends, and stops claiming work that is gone | 0.17.0, jq, Claude Code | [@x9x9x9x9x9x91](https://github.com/x9x9x9x9x9x91) |
 | [two-agent-chat](two-agent-chat/) | let Claude Code and Codex talk to each other in one split by typing into each other's composer | 0.24.0, python3, Claude Code, Codex | [@umputun](https://github.com/umputun) |
 | [two-agent-mailbox-chat](two-agent-mailbox-chat/) | let two agents in one split talk through pane mailboxes and agent hooks, never typing into a composer; replaces two-agent-chat | 0.40.0, python3, any two of Claude Code, Codex and agy, optional Copilot CLI | [@umputun](https://github.com/umputun) |
@@ -85,6 +87,7 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [remote-image-paste](remote-image-paste/) | copy a screenshot to a remote session's Mac so ctrl+v there pastes it | 0.31.0 | [@umputun](https://github.com/umputun) |
 | [remote-session-picker](remote-session-picker/) | pick a session running on another Mac and attach it here | 0.26.0, jq | [@umputun](https://github.com/umputun) |
 | [same-dir](same-dir/) | sync working directory to target split pane | 0.10.0, jq, zsh | [@vladislav-yevtushenko](https://github.com/vladislav-yevtushenko) |
+| [session-finder](session-finder/) | find a session by what it showed, its recent output and context line, in the native picker | 0.48.0, jq | [@umputun](https://github.com/umputun) |
 | [sqlite-browser](sqlite-browser/) | pick one of the repo's SQLite databases and browse it in an overlay | 0.22.0, python3, tabiew | [@umputun](https://github.com/umputun) |
 | [vim-keys](vim-keys/) | j/k/h/l navigation and a space leader behind a vim-style normal mode | 0.22.0 | [@p4elkin](https://github.com/p4elkin) |
 | [vim-keys-cheatsheet](vim-keys-cheatsheet/) | one chord shows your own cheat sheet, normal-mode keys in their own section | 0.22.0, python3, glow, Claude Code | [@p4elkin](https://github.com/p4elkin) |

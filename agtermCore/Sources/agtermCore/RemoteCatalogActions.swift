@@ -71,6 +71,7 @@ public struct RemotePageOptions: Equatable, Sendable {
         let page: [String] = switch source {
         case .file(let path, let grant): ["--html=" + path] + (grant.map { ["--cwd=" + $0] } ?? [])
         case .url(let url): ["--url=" + url.absoluteString]
+        case .markdown(let path): ["--markdown=" + path]
         default: []
         }
         let flags = [(options.navigation, "--navigation"), (options.javascript, "--js"), (options.acceptFiles, "--accept-files"),
@@ -393,6 +394,7 @@ public final class RemoteCatalogActions {
     /// mirror is the window's catalog, which detach and the Detached Sessions picker act on.
     @ObservationIgnored public let mirror: RemoteCatalogMirror
     @ObservationIgnored private let runner: RemoteCatalogClient.Runner
+    @ObservationIgnored private let restartRunner: RemoteCatalogClient.Runner
     @ObservationIgnored private let pool: SshConnectionPool?
     private var entries: [String: Entry] = [:] {
         didSet { onChange?() }
@@ -413,9 +415,13 @@ public final class RemoteCatalogActions {
     @ObservationIgnored private var lookupAgain = false
     @ObservationIgnored private var lookupRound = false
 
-    public init(mirror: RemoteCatalogMirror, runner: @escaping RemoteCatalogClient.Runner, pool: SshConnectionPool? = nil) {
+    /// `restartRunner` sends a pane restart, whose reply waits on the far pane's attach, its kill and its new shell;
+    /// nil sends it through `runner`.
+    public init(mirror: RemoteCatalogMirror, runner: @escaping RemoteCatalogClient.Runner, pool: SshConnectionPool? = nil,
+                restartRunner: RemoteCatalogClient.Runner? = nil) {
         self.mirror = mirror
         self.runner = runner
+        self.restartRunner = restartRunner ?? runner
         self.pool = pool
         mirror.onCatalogMoved = { [weak self] snapshot in self?.catalogMoved(snapshot: snapshot) }
     }
@@ -479,8 +485,9 @@ public final class RemoteCatalogActions {
     /// send runs a prepared operation on the server and answers with the server's reply, the created ids and errors
     /// included. It is refused, sending nothing, while the window is not connected or the same action on the same row
     /// is still pending. `selectingCreated` selects the row it created once the window shows it, unless the selection
-    /// moved after the operation was asked for.
-    public func send(_ prepared: PreparedRemoteOperation, selectingCreated: Bool = false) async -> ControlResponse {
+    /// moved after the operation was asked for; `recordsHistory` says whether that select is a user move.
+    public func send(_ prepared: PreparedRemoteOperation, selectingCreated: Bool = false,
+                     recordsHistory: Bool = true) async -> ControlResponse {
         let operation = prepared.operation
         guard !stopped, mirror.state == .connected else { return ControlResponse(ok: false, error: "\(host) is not connected") }
         if entries.values.contains(where: { $0.operation.key == operation.key && $0.holdsRepeat }) {
@@ -496,10 +503,11 @@ public final class RemoteCatalogActions {
         // read before the request: the offer can expire while an undo it allowed is in flight
         let undone = if case .undoClose(let undoID) = operation { undoRows[undoID] ?? [] } else { [UUID]() }
         words += ["--op-id", opID, "--epoch", prepared.sent.epoch]
-        var outcome = await run(words + (prepared.attachesPane ? ["--attach-pending"] : []), operands: operation.operands)
+        let send = if case .restart = operation { restartRunner } else { runner }
+        var outcome = await run(words + (prepared.attachesPane ? ["--attach-pending"] : []), operands: operation.operands, with: send)
         // a far CLI too old for the intent refused it before sending anything, so the same operation id is still unused
         if prepared.attachesPane, case .refusedArguments = outcome {
-            outcome = await run(words, operands: operation.operands)
+            outcome = await run(words, operands: operation.operands, with: send)
         }
         if let what = Self.tooOld(outcome, for: operation) {
             entries[opID] = nil
@@ -514,7 +522,7 @@ public final class RemoteCatalogActions {
             settle(opID, reply.result?.receipt)
             if reply.ok { claimLead(operation.claimedRows(reply.result) + undone, newSplit: newSplit) }
             if selectingCreated, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
-                mirror.selectWhenShown(id, from: prepared.selection)
+                mirror.selectWhenShown(id, from: prepared.selection, recordsHistory: recordsHistory)
             }
             if case .newWorkspace(_, true, _) = operation, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
                 mirror.collapseWhenShown(id)
@@ -682,12 +690,13 @@ public final class RemoteCatalogActions {
         return asked
     }
 
-    // what an origin too old for `operation` lacks: its own command, or a page row's `--accept-files` its CLI refused;
-    // an older running server drops that field and opens a plain page, which `htmlOverlays[].acceptFiles` reads back
+    // what an origin too old for `operation` lacks: its own command, or a page row flag its CLI refused;
+    // an older running server can silently ignore --accept-files, so only a CLI refusal settles that case
     private static func tooOld(_ outcome: Outcome, for operation: RemoteOperation) -> String? {
         if let (command, what) = operation.ownCommand, tooOld(outcome, for: command) { return what }
-        if case .refusedArguments = outcome, case .newPage(_, _, let page) = operation, page.options.acceptFiles {
-            return "--accept-files"
+        if case .refusedArguments = outcome, case .newPage(_, let companion, let page) = operation {
+            if page.options.acceptFiles { return "--accept-files" }
+            if case .markdown = page.source { return companion ? "--markdown with --companion" : "--markdown with --page" }
         }
         return nil
     }
@@ -704,7 +713,7 @@ public final class RemoteCatalogActions {
 
     // MARK: transport
 
-    private func run(_ words: [String], operands: [String]) async -> Outcome {
+    private func run(_ words: [String], operands: [String], with send: RemoteCatalogClient.Runner? = nil) async -> Outcome {
         let words = words + (mirror.originWindow.map { ["--window", $0.uuidString] } ?? [])
         let slot = pool?.leaseOnce()
         defer { slot.map { pool?.release($0.user) } }
@@ -712,7 +721,7 @@ public final class RemoteCatalogActions {
         guard let argv = try? RemoteSession.controlCommand(host: host, arguments: words, operands: operands, controlPath: slot?.path) else {
             return .notSent
         }
-        let result = await runner(argv)
+        let result = await (send ?? runner)(argv)
         if result.status == 64, result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .refusedArguments }
         guard let reply = try? JSONDecoder().decode(ControlResponse.self, from: Data(result.stdout.utf8)) else { return .lost }
         return .reply(reply)

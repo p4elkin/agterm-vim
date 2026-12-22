@@ -10,67 +10,132 @@ enum RemoteOrigin {
     case failed(String)
 }
 
+/// AttachSelection is what attaching a created row does to the selection: nothing, select it, or select it as a
+/// Back/Forward visit, which only a GUI action records.
+enum AttachSelection {
+    case unselected, selected, visit
+
+    init(select: Bool) { self = select ? .selected : .unselected }
+
+    var selects: Bool { self != .unselected }
+    var records: Bool { self == .visit }
+}
+
 /// RemoteAttaching is the part of the control server File ▸ Attach Remote drives. `AppActions` holds it
 /// weakly: the server already owns the actions.
 @MainActor
 protocol RemoteAttaching: AnyObject {
     func remoteTree(host: String?) async -> ControlResponse
     func remoteOrigin(host: String) async -> RemoteOrigin
-    func attachRemoteSession(host: String, session: String, window: String?) async -> ControlResponse
-    func attachRemoteGroup(host: String, session: String, window: String?) async -> ControlResponse
+    func attachRemoteSession(host: String, session: String, window: String?, recordsHistory: Bool) async -> ControlResponse
+    func attachRemoteGroup(host: String, session: String, window: String?, recordsHistory: Bool) async -> ControlResponse
+    func hudMetrics(for session: Session) -> PaneMetrics
     func openHud(_ target: String?, window: String?, spec: HudSpec) -> ControlResponse
+    func updateHud(_ target: String?, window: String?, spec: HudSpec) -> ControlResponse
     func closeHud(_ target: String?, window: String?) -> ControlResponse
     /// hudGeneration identifies the HUD now showing over `session`, nil when it shows none.
     func hudGeneration(session: String) -> Int?
-    func createRemoteCompanion(_ request: RemoteCompanionRequest, of rowID: UUID, in store: AppStore, select: Bool,
+    func createRemoteCompanion(_ request: RemoteCompanionRequest, of rowID: UUID, in store: AppStore, selection: AttachSelection,
                                progress: (String) -> Void) async -> ControlResponse
     func remoteSessionOrigin(host: String) async -> RemoteSessionOrigin
     func createRemoteSession(_ request: RemoteSessionCreate, origin: RemoteSessionCreate.Origin,
-                             destination: RemoteSessionDestination, progress: (String) -> Void) async -> ControlResponse
+                             destination: RemoteSessionDestination, recordsHistory: Bool,
+                             progress: (RemoteSessionProgress) -> Void) async -> ControlResponse
     /// attachedRoute is how `request` runs on its row's origin when the row is attached from another host; nil otherwise.
     func attachedRoute(_ request: ControlRequest) -> RemoteRoute?
-    func runRemoteRoute(_ route: RemoteRoute) async -> ControlResponse
-    func reopenAttached(_ id: UUID, window: String?) async -> ControlResponse
-    func undoOriginClose(_ undo: AttachedUndo, window: String) async -> ControlResponse
+    func runRemoteRoute(_ route: RemoteRoute, recordsHistory: Bool) async -> ControlResponse
+    func reopenAttached(_ id: UUID, window: String?, recordsHistory: Bool) async -> ControlResponse
+    func undoOriginClose(_ undo: AttachedUndo, window: String, recordsHistory: Bool) async -> ControlResponse
+    /// renameSession renames `id` in `store`, through its origin when it is attached from another host; nil when done,
+    /// else why it was refused.
+    func renameSession(_ id: UUID, to name: String, in store: AppStore) async -> String?
+    /// streamWaiting says row `id`'s stream to its origin has no link, so a retry would launch it now; never while its
+    /// window's logins are paused, which only the window's retry lifts.
+    func streamWaiting(_ id: UUID) -> Bool
+    /// reconnectStream launches row `id`'s stream now when it has no link; true while it runs, false when it has none.
+    func reconnectStream(_ id: UUID) -> Bool
+    func reconnectRemoteWindow(window: String?) -> ControlResponse
 }
 
 extension ControlServer: RemoteAttaching {
+    func hudMetrics(for session: Session) -> PaneMetrics {
+        hudMeasurement(for: session, fontSize: session.fontSize ?? GhosttyApp.shared.baseFontSize).metrics
+    }
+
     func hudGeneration(session: String) -> Int? {
         library.allOpenSessions().first { $0.id.uuidString == session && $0.hudActive }?.overlaySlotGeneration
     }
+
+    func renameSession(_ id: UUID, to name: String, in store: AppStore) async -> String? {
+        await store.renameSession(id, to: name, origin: remoteClients[id])
+    }
+
+    func streamWaiting(_ id: UUID) -> Bool { remoteClients[id]?.waiting == true && catalogPool(forSession: id)?.paused != true }
+
+    func reconnectStream(_ id: UUID) -> Bool { remoteClients[id]?.reconnect() == true }
 }
 
 extension AppActions {
+    /// renameSession renames `id` from the sidebar. A remote row's rename may wait on its origin, so it runs in a task and
+    /// shows a refusal over the row, or as a notification once another session is selected; every other row renames at once.
+    func renameSession(_ id: UUID, to name: String, in store: AppStore) {
+        guard let remoteAttacher, store.session(withID: id)?.remotePresentation != nil else {
+            store.renameSession(id, to: name)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let reason = await remoteAttacher.renameSession(id, to: name, in: store) else { return }
+            guard store.selectedSessionID == id else {
+                return NotificationManager.shared.notifyCommandFailure(name: "Rename Session", detail: reason)
+            }
+            self?.showActionRefusal(reason, action: "Rename Session", over: id, in: store)
+        }
+    }
+
+    func canRetryConnection(_ id: UUID) -> Bool { remoteAttacher?.streamWaiting(id) == true }
+
+    func retryConnection(_ id: UUID) { _ = remoteAttacher?.reconnectStream(id) }
+
+    func retryRemoteWindow(_ id: UUID) { _ = remoteAttacher?.reconnectRemoteWindow(window: id.uuidString) }
+
     /// forwardAttached sends a GUI action on a row attached from another host to its origin, showing the ssh wait and a
     /// failure in a HUD over the row; false when `id` is not such a row, which then runs here as before.
     func forwardAttached(_ request: ControlRequest, row id: UUID, in store: AppStore, action: String) -> Bool {
+        guard let forward = attachedForwarding(request, row: id, in: store, action: action) else { return false }
+        Task { _ = await forward() }
+        return true
+    }
+
+    /// attachedForwarding resolves `forwardAttached`'s route now and runs it when called, answering whether the whole
+    /// route succeeded; nil when the action runs on this Mac.
+    func attachedForwarding(_ request: ControlRequest, row id: UUID, in store: AppStore, action: String) -> (() async -> Bool)? {
         guard let remoteAttacher, let row = store.session(withID: id), let origin = AttachedOrigin(row),
-              let route = remoteAttacher.attachedRoute(request) else { return false }
-        guard let windowID = library.windowID(for: store) else { return true }
-        let hud = RemoteAttachHud(attacher: remoteAttacher, session: id.uuidString, window: windowID.uuidString, action: action)
-        if case .refused(let refusal) = route {
-            hud.fail(refusal.error ?? "\(action) is not available here")
+              let route = remoteAttacher.attachedRoute(request) else { return nil }
+        guard let windowID = library.windowID(for: store) else { return { false } }
+        return {
+            let hud = RemoteAttachHud(attacher: remoteAttacher, session: id.uuidString, window: windowID.uuidString, action: action)
+            if case .refused(let refusal) = route {
+                hud.fail(refusal.error ?? "\(action) is not available here")
+                return false
+            }
+            hud.progress("asking \(origin.host)…")
+            let reply = await remoteAttacher.runRemoteRoute(route, recordsHistory: true)
+            guard reply.ok else {
+                hud.fail(reply.error ?? "\(action) did not reach \(origin.host)")
+                return false
+            }
+            hud.close()
+            store.noteUserActivity()
             return true
         }
-        hud.progress("asking \(origin.host)…")
-        Task {
-            let reply = await remoteAttacher.runRemoteRoute(route)
-            if reply.ok {
-                hud.close()
-                store.noteUserActivity()
-            } else {
-                hud.fail(reply.error ?? "\(action) did not reach \(origin.host)")
-            }
-        }
-        return true
     }
 
     static let remoteAttachErrorSeconds: Double = 5
     /// remoteAttachProgressSeconds makes a progress panel timed, so a soft-closed session drops it.
     static let remoteAttachProgressSeconds: Double = 30
 
-    /// configuredRemotes is what `remotes.conf` lists; an unreadable file reads as none.
-    var configuredRemotes: [RemoteEntry] { settingsModel?.remotes.entries ?? [] }
+    /// configuredRemotes is what `remotes.conf` lists other than this Mac; an unreadable file reads as none.
+    var configuredRemotes: [RemoteEntry] { settingsModel?.remotes.others ?? [] }
 
     /// attachRemote asks which configured machine to attach from, in the window's picker; a single entry
     /// needs no question.
@@ -143,10 +208,15 @@ extension AppActions {
 
     func newRemoteSession(on host: String, into destination: RemoteSessionDestination, in windowID: WindowInfo.ID) {
         guard uiActionsEnabled(for: windowID), let remoteAttacher else { return }
-        let hud = RemoteAttachHud(attacher: remoteAttacher, session: destination.store.selectedSessionID?.uuidString,
+        let session = destination.store.activeSession
+        let hud = RemoteAttachHud(attacher: remoteAttacher, session: session?.id.uuidString,
                                   window: windowID.uuidString, action: "New Remote Session")
+        if let session {
+            hud.reserveProgressSize(for: RemoteSessionProgress.allCases.map { $0.message(host: host) },
+                                     pane: remoteAttacher.hudMetrics(for: session))
+        }
         Task {
-            hud.progress("asking \(host) what it runs…")
+            hud.progress(RemoteSessionProgress.probing.message(host: host))
             let origin: RemoteSessionCreate.Origin
             switch await remoteAttacher.remoteSessionOrigin(host: host) {
             case .failed(let reason):
@@ -167,7 +237,9 @@ extension AppActions {
                 origin = .mac(window: chosen.id)
             }
             let reply = await remoteAttacher.createRemoteSession(RemoteSessionCreate(host: host), origin: origin,
-                                                                 destination: destination) { hud.progress($0) }
+                                                                 destination: destination, recordsHistory: true) {
+                hud.progress($0.message(host: host))
+            }
             if reply.ok {
                 hud.close()
                 return
@@ -187,15 +259,18 @@ extension AppActions {
     }
 
     /// pickRemote asks for one `remotes.conf` entry in `windowID`'s picker, skipping the question for one entry.
+    /// It waits for a self check still running, since the menu keeps the previous list until it lands.
     private func pickRemote(prompt: String, in windowID: WindowInfo.ID, then use: @escaping (String) -> Void) {
-        let remotes = configuredRemotes
-        guard uiActionsEnabled(for: windowID), let first = remotes.first,
-              let controller = PickRegistry.shared.controller(for: windowID) else { return }
-        guard remotes.count > 1 else { return use(first.destination) }
-        let items = remotes.map {
-            ControlPickItem(id: $0.destination, label: $0.label, subtitle: $0.label == $0.destination ? nil : $0.destination)
-        }
+        guard uiActionsEnabled(for: windowID), let watcher = settingsModel?.remotes else { return }
         Task {
+            await watcher.settled()
+            let remotes = watcher.others
+            guard uiActionsEnabled(for: windowID), let first = remotes.first,
+                  let controller = PickRegistry.shared.controller(for: windowID) else { return }
+            guard remotes.count > 1 else { return use(first.destination) }
+            let items = remotes.map {
+                ControlPickItem(id: $0.destination, label: $0.label, subtitle: $0.label == $0.destination ? nil : $0.destination)
+            }
             let pick = PendingPick(id: UUID().uuidString, items: items, prompt: prompt)
             guard let picked = await controller.pick(pick), picked.result == .picked, let destination = picked.id else { return }
             use(destination)
@@ -247,8 +322,10 @@ extension AppActions {
             // from that fresh read rather than the listing the picker showed
             let topLevel = sessions.first { $0.id == session }?.parent == nil
             let attached = topLevel
-                ? await remoteAttacher.attachRemoteGroup(host: destination, session: session, window: windowID.uuidString)
-                : await remoteAttacher.attachRemoteSession(host: destination, session: session, window: windowID.uuidString)
+                ? await remoteAttacher.attachRemoteGroup(host: destination, session: session, window: windowID.uuidString,
+                                                         recordsHistory: true)
+                : await remoteAttacher.attachRemoteSession(host: destination, session: session, window: windowID.uuidString,
+                                                           recordsHistory: true)
             if attached.ok {
                 hud.close()
                 return
@@ -293,8 +370,25 @@ final class RemoteAttachHud {
         self.action = action
     }
 
+    private var progressWidth: Int?
+    private var progressRows = 0
+
+    /// Reserve the widest and tallest progress messages for this operation. Errors still size to their own content.
+    func reserveProgressSize(for messages: [String], pane: PaneMetrics) {
+        guard pane.paneWidth > 0 else { return }
+        progressWidth = messages.map { HudLayout.panelSize(for: progressSpec($0), pane: pane).widthPercent }.max()
+        progressRows = messages.map {
+            HudLayout.progressRows(for: progressSpec($0, width: progressWidth), pane: pane)
+        }.max() ?? 0
+    }
+
+    private func progressSpec(_ text: String, width: Int? = nil) -> HudSpec {
+        HudSpec(message: message(text), spinner: .bar, sizePercent: width, hideAfter: AppActions.remoteAttachProgressSeconds,
+                alignLeading: width != nil, reservedRows: width == nil ? 0 : progressRows)
+    }
+
     func progress(_ text: String) {
-        open(HudSpec(message: message(text), spinner: .bar, hideAfter: AppActions.remoteAttachProgressSeconds), error: false)
+        open(progressSpec(text, width: progressWidth), error: false)
     }
 
     func close() {
@@ -324,11 +418,16 @@ final class RemoteAttachHud {
     @discardableResult
     private func open(_ spec: HudSpec, error: Bool) -> Bool {
         guard let session else { return false }
-        if let showing = attacher.hudGeneration(session: session), showing != owned, showing != Self.failed[session] {
-            return false
+        let showing = attacher.hudGeneration(session: session)
+        if let showing, showing == owned {
+            // Reuse the panel across progress steps and the final error.
+            guard attacher.updateHud(session, window: window, spec: spec).ok else { return false }
+        } else {
+            // A previous error may be replaced, but a different caller's live progress owns its slot.
+            if let showing, showing != Self.failed[session] { return false }
+            guard attacher.openHud(session, window: window, spec: spec).ok else { return false }
+            owned = attacher.hudGeneration(session: session)
         }
-        guard attacher.openHud(session, window: window, spec: spec).ok else { return false }
-        owned = attacher.hudGeneration(session: session)
         Self.failed[session] = error ? owned : nil
         return true
     }

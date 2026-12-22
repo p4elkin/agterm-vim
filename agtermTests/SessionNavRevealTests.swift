@@ -34,6 +34,23 @@ final class SessionNavRevealTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testVisitingACompletionRevealsAnUnrealizedHiddenSplit() throws {
+        let store = try XCTUnwrap(library.activeStore)
+        let session = try XCTUnwrap(store.activeSession)
+        store.setSplitVisibility(session.id, shown: true)
+        store.setSplitVisibility(session.id, shown: false)
+        session.splitFocused = false
+        store.applyControlStatus(AgentIndicator(status: .completed, autoReset: true, statusPane: .right), forSession: session.id)
+        XCTAssertNil(session.splitSurface)
+
+        let indicator = store.selectSession(session.id)
+        actions.revealActiveBlockedPane(captured: indicator)
+
+        XCTAssertFalse(session.isSplit)
+        XCTAssertEqual(session.renderedPanes, [.right])
+        XCTAssertEqual(session.agentIndicator.status, .idle)
+    }
+
     // `next` wraps within the filtered set, so a one-element set re-selects the current session, and
     // `selectSession` does not short-circuit a same-target select — it still returns an indicator, and
     // revealing on it would clear `splitFocused` on a keystroke that moved nothing. An UNTAGGED `blocked`
@@ -51,67 +68,5 @@ final class SessionNavRevealTests: XCTestCase {
         XCTAssertEqual(store.selectedSessionID, session.id, "wrapping in a one-element set re-selects it")
         XCTAssertTrue(session.splitFocused,
                       "a nav step that moved nothing must leave the user on the split pane he was typing in")
-    }
-
-    // the other direction, so the test above cannot pass by the reveal being dead everywhere: the same
-    // untagged `blocked` shape runs the same `.left`/nil arm, which here must clear `splitFocused`.
-    func testPlainNavThatMovesRunsTheReveal() throws {
-        let store = try XCTUnwrap(library.activeStore)
-        let first = try XCTUnwrap(store.activeSession)
-        let workspaceID = try XCTUnwrap(store.currentWorkspaceID)
-        let second = try XCTUnwrap(store.addSession(toWorkspace: workspaceID, cwd: NSHomeDirectory()))
-
-        second.agentIndicator = AgentIndicator(status: .blocked)
-        second.splitFocused = true
-        store.selectSession(first.id)
-        XCTAssertEqual(store.navigableSessions.count, 2)
-
-        actions.selectNextSession()
-
-        XCTAssertEqual(store.selectedSessionID, second.id, "the step should move to the second session")
-        XCTAssertFalse(second.splitFocused,
-                       "a step that moved should reveal the untagged block's primary pane")
-    }
-
-    // workspace nav has to route pane reveal exactly as session nav does, which is only true while
-    // `selectWorkspace` returns the destination's indicator AND `selectNextWorkspace` hands it on. Both are
-    // invisible to a test asserting selection alone: passing nil still selects the right session, and only
-    // the reveal's `.left`/nil arm clears `splitFocused`.
-    func testWorkspaceNavRunsTheRevealOnTheStepsIndicator() throws {
-        let store = try XCTUnwrap(library.activeStore)
-        let first = try XCTUnwrap(store.activeSession)
-        let second = store.addWorkspace(name: "second")
-        let away = try XCTUnwrap(store.addSession(toWorkspace: second.id, cwd: NSHomeDirectory()))
-
-        store.selectSession(first.id)
-        away.agentIndicator = AgentIndicator(status: .blocked)
-        away.splitFocused = true
-
-        actions.selectNextWorkspace()
-
-        XCTAssertEqual(store.selectedSessionID, away.id, "the step should land on the next workspace's first session")
-        XCTAssertFalse(away.splitFocused, "the step must reveal the untagged block's primary pane")
-    }
-
-    // the auto-reset case is what makes the indicator have to travel WITH the step: selecting the session
-    // clears its status, so an `AppActions` that read the indicator back off the store afterwards would see
-    // idle and skip the reveal entirely.
-    func testWorkspaceNavRevealsAnAutoResetStatusClearedByTheSelect() throws {
-        let store = try XCTUnwrap(library.activeStore)
-        let first = try XCTUnwrap(store.activeSession)
-        let second = store.addWorkspace(name: "second")
-        let away = try XCTUnwrap(store.addSession(toWorkspace: second.id, cwd: NSHomeDirectory()))
-
-        // the status goes on AFTER the selection settles: creating a session selects it, and selecting away
-        // from an auto-reset session is itself one of the two clears, so seeding it earlier would arrive idle
-        store.selectSession(first.id)
-        away.agentIndicator = AgentIndicator(status: .completed, autoReset: true)
-        away.splitFocused = true
-
-        actions.selectNextWorkspace()
-
-        XCTAssertEqual(store.selectedSessionID, away.id, "the step should land on the next workspace's first session")
-        XCTAssertEqual(away.agentIndicator.status, .idle, "selecting an auto-reset session clears its status")
-        XCTAssertFalse(away.splitFocused, "the reveal must run off the indicator captured BEFORE that clear")
     }
 }

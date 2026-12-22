@@ -93,6 +93,8 @@ struct agtermApp: App {
         LaunchTrace.shared.mark(.initEntry)
         // before NSApplicationMain restores: windows opt out, so state left by an unclean exit restores none and no launch window opens
         UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+        AppStore.searchesMarkdown = true
+        AppStore.sidebarPanelUnavailable = HtmlOverlayWebView.canSuppressFocusRequests ? nil : HtmlOverlayWebView.focusSuppressionUnavailable
         #if DEBUG
         // in the environment, ahead of every reader of the variable and of every child that inherits it
         if let adopted = DebugStateDirectory.adopted(environment: ProcessInfo.processInfo.environment,
@@ -171,7 +173,7 @@ struct agtermApp: App {
                                              selection: { [weak controlServer] in controlServer?.liveResetSelection() })
         controlServer.liveReset = liveReset
         _liveReset = State(initialValue: liveReset)
-        _sessionSwitcher = State(initialValue: SessionSwitcher(library: library, canSwitch: { actions.uiActionsEnabled }))
+        _sessionSwitcher = State(initialValue: SessionSwitcher(actions: actions))
         _paneShortcuts = State(initialValue: PaneShortcuts(library: library, actions: actions))
         _undoCloseShortcut = State(initialValue: UndoCloseShortcut(actions: actions))
         _globalHotkey = State(initialValue: GlobalHotkey(settings: settingsModel))
@@ -195,13 +197,13 @@ struct agtermApp: App {
                                      stateDirectory: stateDirectory, keymap: { settingsModel.keymap },
                                      toggle: { actions.performRebasedToggle(session: $0) })
         LinkOpener.shared.opener = { settingsModel.keymap.opener(forFile: $0) }
-        LinkOpener.shared.runOpener = { [weak customCommandRunner] rule, file, surface in
-            customCommandRunner?.runOpener(rule, path: file.path, surface: surface)
+        LinkOpener.shared.runOpener = { [weak customCommandRunner] rule, location, surface in
+            customCommandRunner?.runOpener(rule, location: location, surface: surface)
         }
         controlServer.remoteOpeners.rules = { settingsModel.keymap.openers }
-        controlServer.remoteOpeners.launch = { [weak customCommandRunner] rule, file, surface, host in
+        controlServer.remoteOpeners.launch = { [weak customCommandRunner] rule, location, surface, host in
             guard let customCommandRunner else { return "no command runner" }
-            return customCommandRunner.runOpener(rule, path: file.path, surface: surface, host: host)
+            return customCommandRunner.runOpener(rule, location: location, surface: surface, host: host)
         }
         let openerStaging = controlServer.remoteOpeners.staging
         Task.detached(priority: .utility) { openerStaging.sweep() }
@@ -219,13 +221,16 @@ struct agtermApp: App {
         _accessibilityObserver = State(initialValue: SystemAccessibilityObserver())
         // re-attempts surface creation on display wake: libghostty refuses to create one while the display
         // sleeps, which leaves a scheduled job's session realized-never and its --command unrun (#416).
-        _wakeObserver = State(initialValue: SystemWakeObserver())
+        _wakeObserver = State(initialValue: SystemWakeObserver { [weak library] in library?.sweepSnoozes() })
         _linkObserver = State(initialValue: RemoteLinkObserver { [weak controlServer] in
             controlServer?.retryRemoteLinksNow()
+            settingsModel.remotes.recheck()
         })
         // the library restored the model and ran the reap inside its init, and no window has mounted yet;
         // arm records expectations only, so nothing here waits on a view.
         if !Self.isHostedUnitTest {
+            ForegroundAutosave(library: library, zmxForeground: restored.daemonForeground,
+                               restoreMode: { settingsModel.settings.effectiveRestoreMode }).start()
             let plan = library.launchSpawnPlan()
             spawnRegistry.pacer.arm(order: plan.order, burst: plan.burst)
             spawnRegistry.pacer.onDrain = { drained in
@@ -354,7 +359,7 @@ struct agtermApp: App {
                         settingsModel.applyWindowSettingsToAllWindows()
                         settingsModel.applyRecencyDwellToAllWindows()
                         actions.customCommandRunner = customCommandRunner
-                        // the action hub opens the .themes palette for the "Select Theme…" launcher + menu.
+                        GhosttySurfaceView.actions = actions
                         actions.palette = palette
                         // register the notification delegate + request authorization (idempotent); the hub +
                         // library let a banner click reach the firing pane and stamp its window id in.
@@ -369,10 +374,9 @@ struct agtermApp: App {
                         }
                         PaneLead.roleChanged = { [library, controlServer] view in
                             guard let session = view.session ?? view.scratchOwner else { return }
-                            library.store(forSession: session.id)?.leadRoleChanged()
-                            if view.session != nil, let pane = UUID(uuidString: view.paneToken) {
-                                controlServer.paneLeadChanged(pane: pane, inSession: session.id)
-                            }
+                            let pane = UUID(uuidString: view.paneToken)
+                            library.store(forSession: session.id)?.leadRoleChanged(pane: pane)
+                            if view.session != nil, let pane { controlServer.paneLeadChanged(pane: pane, inSession: session.id) }
                         }
                         PaneLead.reconnect = { old, cover, reclaim in
                             Self.reattachPane(old, claim: false, cover: cover, reclaim: reclaim, services: paneServices)
@@ -710,6 +714,7 @@ struct agtermApp: App {
     static func handlePaneExit(_ view: GhosttySurfaceView, store: AppStore, sessionID: UUID,
                                library: WindowLibrary, alreadyFinalized: UUID? = nil) {
         guard let session = store.session(withID: sessionID), session.surface === view || session.splitSurface === view else { return }
+        let selectedBefore = store.selectedSessionID
         // the catalog owns a remote window's panes: an exit here attaches again, or keeps an ended row's screen
         if session.remotePresentation?.binding.catalogOwned == true {
             let pane = view.isSplitPane ? session.splitPaneIdentity : session.paneIdentity
@@ -736,12 +741,10 @@ struct agtermApp: App {
                     .promoteSplitMember(session: sessionID)
             }
         }
-        // focus the surviving (now maximized) pane, else the session reselected to; the collapse/switch re-hosts
-        // the target, hence the retry. `topmostSurface` prefers an overlay/scratch cover over the pane it hides.
-        if let survivor = store.session(withID: sessionID) ?? store.activeSession,
-           HtmlOverlayRegistry.shared.focusCover(of: survivor) { return }
-        let target = store.session(withID: sessionID)?.topmostSurface ?? store.activeSession?.topmostSurface
-        (target as? GhosttySurfaceView)?.focusAfterReparent()
+        // refocus the selected session's survivor, or the session reselected to: a background session's exit
+        // leaves the keys where they are. The collapse/switch re-hosts the target, hence `refocus`'s retry.
+        guard selectedBefore == sessionID || store.selectedSessionID != selectedBefore, let active = store.activeSession else { return }
+        HtmlOverlayRegistry.shared.refocus(active)
     }
 
     /// This launch's replay policy, latched before the deck mounted: the rerun master switch, the user's
@@ -879,9 +882,6 @@ struct agtermApp: App {
     /// session-wide overlay, `left`/`right` the pane-scoped one covering that split pane alone. The temp
     /// exit-code file is minted per call, so two pane overlays open at once never share one.
     ///
-    /// A HUD occupies the session-wide slot with the bundled helper as its command: it spawns NON-FOCUSING
-    /// and captures no exit status, since it is a message the app painted rather than a program the caller
-    /// ran. Its body file is the helper's only input, deleted with the surface like the exit-code file.
     @MainActor
     static func makeOverlaySurface(for session: Session, store: AppStore, pane: OverlayPane?,
                                    env: [String: String], library: WindowLibrary) -> GhosttySurfaceView {
@@ -893,25 +893,18 @@ struct agtermApp: App {
             stillborn.teardown()
             return stillborn
         }
-        // the session-wide slot's occupant decides passivity; the body file is what that occupant needs
-        let isHud = pane == nil && session.hudActive
-        let hudFile = isHud ? session.hudFile : nil
         let codeFile = (NSTemporaryDirectory() as NSString).appendingPathComponent("agterm-ovl-\(UUID().uuidString).code")
         // an explicit `--cwd` is the caller's local choice; only the inherited default follows the remote rule.
         let context = OverlayLaunchContext(
             command: spec.command,
             cwd: OverlayLaunchContext.cwd(explicit: spec.cwd, session: session, homeDirectory: NSHomeDirectory()),
             sessionEnvironment: env)
-        let fontSize = isHud ? session.hudFontSize ?? session.fontSize : session.fontSize
+        let fontSize = session.fontSize
         let view = GhosttySurfaceView(workingDirectory: context.cwd,
                                       fontSize: fontSize.map(Float.init), command: OverlayCapture.surfaceCommand,
-                                      waitAfterCommand: spec.wait, autoFocus: !isHud,
-                                      env: context.localEnvironment(codeFile: codeFile, hudFile: hudFile))
+                                      waitAfterCommand: spec.wait, autoFocus: true,
+                                      env: context.localEnvironment(codeFile: codeFile))
         view.overlayCodeFile = codeFile
-        view.hudBodyFile = hudFile
-        // the panel was sized from an estimated cell before this surface existed; once it has a grid, and
-        // whenever a config reload changes its cell, the refresh measures with the cell libghostty draws
-        if isHud { view.onGridChange = { [weak session] in session?.onHudGeometryChange?() } }
         // the overlay's own background color (`session.overlay.open --background-color`), applied in
         // createSurface — the overlay is sessionless, so it can't read it off the session there.
         view.overlayBackgroundColorHex = spec.backgroundColor
@@ -954,19 +947,14 @@ struct agtermApp: App {
                 store.session(withID: sessionID)?.splitFocused = pane == .right
             }
         } else {
-            // a HUD records nothing: its "program" is the app's own painter, so an exit status would put a
-            // number `session.overlay.result` could report for a message nobody ran.
-            if !isHud {
-                view.onExitCodeCaptured = { store.recordOverlayExit(sessionID, code: $0) }
-            }
+            view.onExitCodeCaptured = { store.recordOverlayExit(sessionID, code: $0) }
             view.onExit = { store.closeOverlay(sessionID) }
             view.onExitHeld = { [weak view] in
                 if let view { store.clearProgress(token: view.progressToken, reason: .exited) }
                 store.replicaOverlayHeld(forSession: sessionID, pane: nil)
             }
         }
-        // the HUD's helper is the app's own painter and never reports
-        if !isHud { Self.wireProgress(view, sessionID: sessionID, library: library) }
+        Self.wireProgress(view, sessionID: sessionID, library: library)
         // typing is user activity: resets the auto-follow idle timer so an idle fire can't change the selection
         // (vanishing the overlay) mid-typing. destroySurface nils this, breaking the store->surface->closure cycle.
         view.onUserInput = { _ in store.noteUserActivity(typed: true) }

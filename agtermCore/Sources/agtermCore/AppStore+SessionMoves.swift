@@ -37,6 +37,7 @@ extension AppStore {
         if case .failure(let refusal) = canMoveCompanion(id, under: parentID) { return .failure(refusal) }
         guard let source = location(ofSession: id) else { return .failure(.noSuchSession) }
         let before = workspaces.map { $0.sessions.map(\.id) }
+        let held = snoozeHeldIDs()
         let sourceRows = workspaces[source.workspaceIndex].sessions
         let previousParent = sourceRows[source.sessionIndex].parentID
         let blockEnd = previousParent == nil ? Self.groupEnd(from: source.sessionIndex, in: sourceRows) : source.sessionIndex + 1
@@ -50,13 +51,48 @@ extension AppStore {
         let end = Self.groupEnd(from: target.sessionIndex, in: sessions)
         let companions = end - target.sessionIndex - 1
         let destination = target.sessionIndex + 1 + min(max(0, index ?? companions), companions)
-        block.forEach { $0.parentID = parentID }
+        for member in block where member.parentID != parentID {
+            // a hold kept it visible where it was; under its new parent it is judged afresh
+            if snoozeHeldSessionID == member.id { snoozeHeldSessionID = nil }
+            // a companion with no snooze of its own leaves its old parent's episode behind
+            if activeSnooze(member) == nil { member.snoozeShowing = false }
+            member.parentID = parentID
+        }
         workspaces[target.workspaceIndex].sessions.insert(contentsOf: block, at: destination)
         if let selected = selectedSessionID, block.contains(where: { $0.id == selected }) { disableFocusIfSelectionOutsideSet(selected) }
         pruneSidebarSelection()
+        if let selected = selectedSessionID, block.contains(where: { $0.id == selected }) {
+            repairSnoozeHiddenSelection()
+        } else {
+            holdSnoozeHiddenSelection()
+        }
+        applyNewSnoozeHolds(since: held)
         guard previousParent != parentID || before != workspaces.map({ $0.sessions.map(\.id) }) else { return .success(()) }
         scheduleTreeChanged()
         save()
+        return .success(())
+    }
+
+    /// nestSlots answers each session's companion slot for moving `ids` under a parent one at a time, landing them in
+    /// `ids` order ahead of its other companions: each slot skips the groups moved before it, a companion counting one.
+    public func nestSlots(_ ids: [UUID]) -> [Int] {
+        var slot = 0
+        return ids.map { id in
+            defer { slot += 1 + companions(of: id).count }
+            return slot
+        }
+    }
+
+    /// moveCompanions makes `ids`, each top-level one with its companions, the first companions of `parentID` in `ids`
+    /// order. It moves nothing unless `canMoveCompanion` accepts every one.
+    @discardableResult
+    public func moveCompanions(_ ids: [UUID], under parentID: UUID) -> Result<Void, CompanionMoveRefusal> {
+        for id in ids {
+            if case .failure(let refusal) = canMoveCompanion(id, under: parentID) { return .failure(refusal) }
+        }
+        for (id, slot) in zip(ids, nestSlots(ids)) {
+            if case .failure(let refusal) = moveCompanion(id, under: parentID, at: slot) { return .failure(refusal) }
+        }
         return .success(())
     }
 

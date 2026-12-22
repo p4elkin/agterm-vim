@@ -15,9 +15,13 @@ struct SocketClientError: Error, CustomStringConvertible {
     let description: String
     /// The errno of a failed `connect`, nil for every other failure.
     let connectErrno: Int32?
-    init(_ description: String, connectErrno: Int32? = nil) {
+    /// bodyWritten is true once the whole request body went out: the server dispatches a complete body even
+    /// without its newline, so the command may have run.
+    let bodyWritten: Bool
+    init(_ description: String, connectErrno: Int32? = nil, bodyWritten: Bool = false) {
         self.description = description
         self.connectErrno = connectErrno
+        self.bodyWritten = bodyWritten
     }
 }
 
@@ -63,12 +67,12 @@ struct SocketClient {
         try Self.writeAll(fd, data)
 
         guard let line = Self.readLine(fd) else {
-            throw SocketClientError("no response from \(path)")
+            throw SocketClientError("no response from \(path)", bodyWritten: true)
         }
         do {
             return SocketReply(response: try JSONDecoder().decode(ControlResponse.self, from: line), raw: line)
         } catch {
-            throw SocketClientError("could not decode response: \(error.localizedDescription)")
+            throw SocketClientError("could not decode response: \(error.localizedDescription)", bodyWritten: true)
         }
     }
 
@@ -163,7 +167,9 @@ struct SocketClient {
             let base = raw.bindMemory(to: UInt8.self).baseAddress!
             while offset < data.count {
                 let n = UnixSocket.write(fd, base + offset, data.count - offset)
-                if n <= 0 { throw SocketClientError("write failed: \(String(cString: strerror(errno)))") }
+                if n <= 0 {
+                    throw SocketClientError("write failed: \(String(cString: strerror(errno)))", bodyWritten: offset >= data.count - 1)
+                }
                 offset += n
             }
         }
@@ -279,20 +285,17 @@ struct SocketClient {
         if let keymap = response.result?.keymap {
             return formatKeymap(keymap)
         }
-        if let bookmarks = response.result?.bookmarks {
-            return formatBookmarks(bookmarks)
-        }
         if let hooks = response.result?.hooks {
             return formatHooks(hooks)
+        }
+        if let remotes = response.result?.remotes {
+            return formatRemotes(remotes)
         }
         if let remote = response.result?.remote {
             return formatRemoteTree(remote)
         }
         if let zmx = response.result?.zmx {
             return formatZmx(zmx)
-        }
-        if let mirrors = response.result?.rebasedMirrors {
-            return formatRebasedMirrors(mirrors)
         }
         if let restore = response.result?.restore {
             return formatRestoreStatus(restore)
@@ -307,8 +310,12 @@ struct SocketClient {
         if let result = response.result, let app = result.app {
             return formatVersion(app, result: result)
         }
-        if let text = response.result?.text ?? formatPageInbox(response.result) {
+        if let text = response.result?.bookmarks.map(formatBookmarks) ?? response.result?.rebasedMirrors.map({ formatRebasedMirrors($0) })
+            ?? response.result?.text ?? formatPageInbox(response.result) {
             return text
+        }
+        if let document = response.result?.document {
+            return document.html ?? document.text ?? ""
         }
         if let exitCode = response.result?.exitCode {
             return "exit \(exitCode)"
@@ -520,6 +527,16 @@ struct SocketClient {
             let companions = item.kind == "session" && item.sessionIDs.count > 1
                 ? " +\(item.sessionIDs.count - 1) companion(s)" : ""
             return "\(item.id)  \(item.kind)  \(item.title)\(subtitle)\(companions)"
+        }.joined(separator: "\n")
+    }
+
+    static func formatRemotes(_ remotes: ControlRemoteList) -> String {
+        guard !remotes.entries.isEmpty else { return "(no remotes)" }
+        return remotes.entries.map { entry in
+            var line = entry.destination
+            if entry.label != entry.destination { line += "  " + entry.label }
+            if entry.isSelf == true { line += "  (this Mac)" }
+            return line
         }.joined(separator: "\n")
     }
 

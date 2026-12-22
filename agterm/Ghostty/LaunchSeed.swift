@@ -29,8 +29,8 @@ struct LaunchSeedPolicy {
     let restoreEnabled: Bool
     let denylist: Set<String>
     let runningNames: Set<String>?
-    /// Daemons whose reset could not be confirmed at this launch: the pane attaches with neither its
-    /// captured replay nor its durable command, so a process that may still be running is not started twice.
+    /// Daemons whose reset could not be confirmed at this launch: the pane attaches with no captured replay, pin
+    /// or durable command, so a process that may still be running is not started twice.
     var suppressedDaemons: Set<String> = []
     /// receivingShell is the shell an ordinary pane's replayed line is typed into.
     var receivingShell: String?
@@ -56,6 +56,7 @@ extension LaunchSeedProvider {
                              policy: LaunchSeedPolicy) -> LaunchSeed {
         switch disposition {
         case .wrapped(let configuration):
+            dropCaptureWithoutDirectory(session: session, pane: pane)
             guard let seed = ZmxLaunch.surfaceSeed(disposition: disposition, session: session, pane: pane,
                                                    denylist: policy.denylist,
                                                    suppressed: policy.suppressedDaemons.contains(configuration.daemonName))
@@ -64,6 +65,7 @@ extension LaunchSeedProvider {
             return LaunchSeed(command: seed.command, initialInput: seed.initialInput,
                               waitAfterCommand: requestedWait(session: session, pane: pane))
         case .ordinary:
+            dropCaptureWithoutDirectory(session: session, pane: pane)
             let capture = session.takePendingForegroundCommand(pane: pane)
             let plan = CommandRestore.restorePlan(.init(
                 wasRestored: session.wasRestored,
@@ -103,7 +105,9 @@ extension LaunchSeedProvider {
             // an observed daemon is attached to, which runs no program.
             if policy.runningNames?.contains(configuration.daemonName) == true { return false }
             if policy.suppressedDaemons.contains(configuration.daemonName) { return false }
-            // the pending `session.restore` pin is deliberately absent: `surfaceSeed` never reads it.
+            if let pin = peekRestoreOverride(session: session, pane: pane) {
+                return CommandRestore.pinnedLine(pin) != nil
+            }
             if let capture = peekCapture(session: session, pane: pane) {
                 return CommandRestore.shouldRestore(argv: capture, denylist: policy.denylist)
             }
@@ -141,13 +145,26 @@ extension LaunchSeedProvider {
         return argv.map(CommandRestore.accountShellQuoted).joined(separator: " ") + "\n"
     }
 
+    /// dropCaptureWithoutDirectory: a pane whose directory is gone starts in the home directory, where a captured
+    /// `rm -rf build` must not run.
+    @MainActor
+    private static func dropCaptureWithoutDirectory(session: Session, pane: StatusPane) {
+        if peekCapture(session: session, pane: pane) == nil { _ = session.takePendingForegroundCommand(pane: pane) }
+    }
+
+    /// peekCapture is the capture the pane would replay, nil also when its directory no longer exists.
     @MainActor
     private static func peekCapture(session: Session, pane: StatusPane) -> [String]? {
-        switch pane {
+        let capture: [String]? = switch pane {
         case .left: session.pendingForegroundCommand
         case .right: session.pendingSplitForegroundCommand
         case .scratch: nil
         }
+        guard capture != nil else { return nil }
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: session.launchDirectory(of: pane),
+                                                    isDirectory: &isDirectory)
+        return exists && isDirectory.boolValue ? capture : nil
     }
 
     @MainActor

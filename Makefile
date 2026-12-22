@@ -27,8 +27,9 @@ run: ## debug build + launch (scripts/run.sh)
 release: ## release build, no launch (scripts/build.sh)
 	./scripts/build.sh
 
-deploy: release ## release build + local signing + copy to /Applications
-	./scripts/sign-local.sh "$(RELEASE_APP)"
+deploy: release ## release build, Developer ID signed when the keychain has one, else locally signed, copied to /Applications
+	bash -euo pipefail -c '. scripts/sign.sh; id="$$(sign_identity)"; \
+	  if [ -n "$$id" ]; then sign_app "$(RELEASE_APP)" "$$id"; else ./scripts/sign-local.sh "$(RELEASE_APP)"; fi'
 	rm -rf "$(INSTALL_DIR)/agterm.app"
 	cp -R "$(RELEASE_APP)" "$(INSTALL_DIR)/agterm.app"
 	@echo "installed $(INSTALL_DIR)/agterm.app"

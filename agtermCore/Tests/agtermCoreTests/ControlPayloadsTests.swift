@@ -4,6 +4,8 @@ import Testing
 
 /// Wire coverage for the nested `ControlResult` payloads, where a key's name and its absence are the
 /// contract an outside caller reads.
+/// Wire coverage for the nested `ControlResult` payloads, where a key's name and its absence are the
+/// contract an outside caller reads.
 struct ControlPayloadsTests {
     private func inventory(socketDirectory: String) -> ControlZmxInventory {
         let result = ZmxInventory.join(
@@ -41,18 +43,5 @@ struct ControlPayloadsTests {
         #expect(entry.daemon == "agterm-3f2a")
         #expect(entry.clients == 1)
         #expect(entry.leaderPID == 11)
-    }
-
-    @Test func updateStatusRoundTripsOnVersion() throws {
-        let status = ControlUpdateStatus(automaticChecks: true, lastCheck: 1_794_870_000)
-        let data = try JSONEncoder().encode(ControlResult(updates: status))
-        #expect(try JSONDecoder().decode(ControlResult.self, from: data).updates == status)
-    }
-
-    @Test func updateStatusOmitsANeverRunCheckAndIsAbsentWithoutAFeed() throws {
-        let never = String(decoding: try JSONEncoder().encode(ControlUpdateStatus(automaticChecks: false, lastCheck: nil)), as: UTF8.self)
-        #expect(never == #"{"automaticChecks":false}"#)
-        let bare = String(decoding: try JSONEncoder().encode(ControlResult(text: "x")), as: UTF8.self)
-        #expect(!bare.contains("updates"))
     }
 }

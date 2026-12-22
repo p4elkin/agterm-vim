@@ -30,7 +30,8 @@ extension ControlServer {
                                               transport: transport ?? remoteTransport,
                                               effects: observer ? observerEffects(for: id) : remoteEffects(for: id),
                                               leads: { [weak self] in self?.leadsHere(id) ?? false },
-                                              now: hudClock, observer: observer, acceptsFiles: true)
+                                              now: hudClock, observer: observer, acceptsFiles: true,
+                                              firstFrameAfter: transport == nil ? Self.sshLoginWait : nil)
         remoteClients[id] = client
         renewOpenerConnection(id)
         // a row back from Undo keeps the flag its old stream set; a new stream follows nothing before its snapshot
@@ -77,6 +78,24 @@ extension ControlServer {
     func primaryPaneLeads(_ id: UUID) -> Bool {
         guard let session = library.store(forSession: id)?.session(withID: id) else { return false }
         return ZmxLeadBook.shared.role(pane: session.paneIdentity) == .leader
+    }
+
+    /// sshLoginWait bounds a direct stream's wait for its hello, which includes a login that may wait on the user at an
+    /// agent prompt; a pooled stream's login is the pool's, with its own limit.
+    static let sshLoginWait: TimeInterval = 120
+
+    func reconnectSession(_ target: String?, window: String?) -> ControlResponse {
+        resolver.resolveSession(target, window: window) { store, id in
+            if let pool = catalogPool(forSession: id), pool.paused {
+                let window = library.windowID(for: store)?.uuidString ?? ""
+                return ControlResponse(ok: false, error: "the window's logins to \(pool.host) are paused after the SSH agent refused one: "
+                                                         + "run window remote reconnect \(window)")
+            }
+            guard reconnectStream(id) else {
+                return ControlResponse(ok: false, error: "session has no stream to its origin to reconnect")
+            }
+            return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
+        }
     }
 
     /// sendToOrigin hands a `status.clear` or `status.seen` to an origin that agreed the kind, from the presenter or
@@ -157,8 +176,12 @@ extension ControlServer {
     private func observerEffects(for id: UUID) -> RemotePresentationEffects {
         RemotePresentationEffects(
             status: { _ in }, snapshotStatus: { _ in }, hud: { _ in }, notify: { _ in },
-            connection: { [weak self] connection in self?.companionStreamChanged(connection, forSession: id) },
+            connection: { [weak self] connection in
+                self?.companionStreamChanged(connection, forSession: id)
+                self?.library.store(forSession: id)?.setRemoteStreamPaused(connection.pausesStream, forSession: id)
+            },
             companions: { [weak self] companions in self?.applyOriginCompanions(companions, forSession: id) },
+            inUse: { [weak self] in self?.macInUse() },
             ended: { [weak self] in self?.forgetCompanionFollow(id) },
             warn: { reason in remoteLogger.info("membership stream for \(id, privacy: .public): \(reason, privacy: .public)") })
     }
@@ -186,11 +209,13 @@ extension ControlServer {
                 }
                 self?.companionStreamChanged(connection, forSession: id)
                 self?.library.store(forSession: id)?.setRemoteConnection(connection, forSession: id)
+                self?.library.store(forSession: id)?.setRemoteStreamPaused(connection.pausesStream, forSession: id)
                 if case .failed = connection { self?.remoteRowSupervisor?.streamFailed(inSession: id) }
             },
             context: { [weak self] context in
                 self?.library.store(forSession: id)?.applyRemoteContext(context, forSession: id)
             },
+            name: { [weak self] name in self?.library.store(forSession: id)?.applyRemoteName(name, forSession: id) },
             info: { [weak self] info in self?.library.store(forSession: id)?.applyRemoteInfo(info, forSession: id) },
             mode: { [weak self] mode in self?.library.store(forSession: id)?.setRemoteMode(mode, forSession: id) },
             askRequest: { [weak self] ask in self?.showReplicaAsk(ask, forSession: id) ?? false },
@@ -219,12 +244,6 @@ extension ControlServer {
             },
             pageClose: { [weak self] change in self?.closeOriginPage(change, forSession: id) },
             pageCommand: { [weak self] command in self?.applyReplicaPageCommand(command, forSession: id) },
-            name: { [weak self] name in self?.library.store(forSession: id)?.applyRemoteName(name, forSession: id) },
-            snapshotName: { [weak self] name in
-                guard let self, let store = library.store(forSession: id),
-                      store.applyRemoteSnapshotName(name, forSession: id) else { return }
-                remoteClients[id]?.rename(store.session(withID: id)?.customName)
-            },
             respawns: { [weak self] respawns, seed in self?.applyRemoteRespawns(respawns, seed: seed, forSession: id) },
             linkRefused: { [weak self] reason in self?.refuseRemoteLinkClick(reason, session: id) },
             linkClickRefused: { [weak self] click in self?.remoteOpeners.finish(click) },
@@ -246,6 +265,7 @@ extension ControlServer {
                 let panes = [session.paneIdentity] + [session.splitPaneIdentity].compactMap { $0 }
                 return store.originPanes(panes.filter { paneViewed(session, pane: $0) }, of: session)
             },
+            inUse: { [weak self] in self?.macInUse() },
             ended: { [weak self] in
                 guard let self else { return }
                 stopRemotePresentation(id)
@@ -254,6 +274,8 @@ extension ControlServer {
                 agtermApp.closeEndedRemoteRow(store: store, sessionID: id, library: library)
             },
             acked: { [weak self] in self?.resolveRemoteEnd(id) },
+            renamed: { [weak self] name in self?.library.store(forSession: id)?.applyAcceptedRename(name, forSession: id) },
+            statusSince: { [weak self] stamp in self?.library.store(forSession: id)?.applyRemoteStatusSince(stamp, forSession: id) },
             warn: { reason in
                 remoteLogger.warning("presentation stream for \(id, privacy: .public): \(reason, privacy: .public)")
             })
@@ -299,7 +321,7 @@ extension ControlServer {
     }
 
     private func playRemoteSound(_ sound: PresentationSound, forSession id: UUID) {
-        guard library.store(forSession: id)?.session(withID: id) != nil,
+        guard let store = library.store(forSession: id), let session = store.session(withID: id), !store.snoozeHoldsDelivery(session),
               let name = sound.name ?? settingsModel.settings.blockedStatusSoundName, !name.isEmpty else { return }
         let player = statusSoundPlayer
         // the origin stays silent, so an unavailable sound falls back to the system alert
@@ -352,7 +374,7 @@ extension ControlServer {
                            backgroundColor: hud.spec.backgroundColor, textColor: hud.spec.textColor,
                            sizePercent: hud.spec.sizePercent, position: hud.spec.position,
                            hideAfter: hud.remaining, markdown: hud.spec.markdown, fontSize: hud.spec.fontSize,
-                           sticky: hud.spec.sticky, frame: hud.spec.frame)
+                           sticky: hud.spec.sticky, frame: hud.spec.frame, alignLeading: hud.spec.alignLeading)
         // resolved the same way for an open and an update: `hud.update` accepts a pane the deck does not
         // lay out, which would move a panel already shown session-wide onto a hidden pane and unmount it
         let pane = store.localPane(hud.pane, in: session).flatMap { session.rendersPane($0) ? $0 : nil }

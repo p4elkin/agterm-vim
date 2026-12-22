@@ -4,36 +4,48 @@ import Foundation
 
 extension AppStore {
     /// Sets a session's custom name, with a blank value restoring its automatic display name. Returns
-    /// whether it CHANGED. Viewers of the session hear the new name; on an attached row the name belongs to
-    /// the origin, so it is shown here at once and stays pending until the origin echoes it.
-    /// A name over `Session.nameByteLimit` is refused and changes nothing.
+    /// whether it CHANGED. Viewers of the session hear the new name; an attached row's name belongs to its origin
+    /// and is renamed through `renameSession(_:to:origin:)`.
     @discardableResult
     public func renameSession(_ sessionID: UUID, to name: String) -> Bool {
         guard let session = session(withID: sessionID) else { return false }
         // customName feeds {AGT_SESSION_NAME}; see TerminalText.
         let renamed = TerminalText.sanitized(name).trimmedOrNil
-        guard !Session.nameTooLong(renamed), session.customName != renamed else { return false }
+        guard session.customName != renamed else { return false }
         session.customName = renamed
-        presentationHub?.publish(.name(renamed), session: sessionID)
-        if session.remotePresentation != nil {
-            session.remotePresentation?.namePending = true
-            session.remotePresentation?.namesInFlight.append(renamed)
-            onRemoteSessionRenamed?(sessionID, renamed)
-        }
+        presentationHub?.publish(.name(PresentationRename.wireName(renamed)), session: sessionID)
         scheduleTreeChanged()
         save()
         return true
     }
 
-    /// A viewer renamed the session over its presentation stream; nil clears the name. A rename that changes
-    /// nothing is echoed all the same, since the sender holds its rename pending until it hears the name
-    /// back. Returns whether the name changed.
-    @discardableResult
-    public func renameFromViewer(_ sessionID: UUID, to name: String?) -> Bool {
-        guard let session = session(withID: sessionID) else { return false }
-        if renameSession(sessionID, to: name ?? "") { return true }
-        presentationHub?.publish(.name(session.customName), session: sessionID)
-        return false
+    /// renameSession(_:to:origin:) renames an attached terminal session through `origin`, its presentation client, and
+    /// any other session here. Nil when done, else why it was refused, with nothing changed.
+    public func renameSession(_ sessionID: UUID, to name: String, origin: RemotePresentationClient?) async -> String? {
+        guard let session = session(withID: sessionID), session.mirrorsOriginName,
+              session.remotePresentation?.binding.presentationVersion != nil else {
+            renameSession(sessionID, to: name)
+            return nil
+        }
+        // the client goes when the origin ends, while the session can still show until ssh exits
+        guard let origin else { return RenameError.notConnected }
+        switch await origin.rename(name) {
+        case .local:
+            renameSession(sessionID, to: name)
+            return nil
+        case .refused(let reason): return reason
+        case .accepted: return nil
+        }
+    }
+
+    /// applyPresenterRename renames `sessionID` for a viewer's `rename` and answers with the manual name it ends up with,
+    /// a same-value rename included, or why it was not applied.
+    public func applyPresenterRename(_ rename: PresentationRename, forSession sessionID: UUID) -> PresentationRenameResult {
+        guard let session = session(withID: sessionID) else {
+            return PresentationRenameResult(id: rename.id, error: RenameError.closing)
+        }
+        renameSession(sessionID, to: rename.name)
+        return PresentationRenameResult(id: rename.id, name: PresentationRename.wireName(session.customName))
     }
 
     /// Renames a workspace. Blank and same-value names are structural no-ops.
@@ -85,22 +97,5 @@ extension AppStore {
     /// blank one, but `AppStore+PendingClose` rebuilds a `Workspace` from a snapshot without that guard.
     public func workspaceName(_ workspaceID: UUID) -> String? {
         workspaces.first(where: { $0.id == workspaceID })?.name.trimmedOrNil
-    }
-}
-
-extension Session {
-    /// Largest accepted custom name, in UTF-8 BYTES. The name rides every presentation snapshot and `name`
-    /// frame, so one too large for `PresentationCodec.maxFrameBytes` would end the stream on every reconnect.
-    public nonisolated static let nameByteLimit = 1024
-
-    /// Whether a name, already sanitized and trimmed, is over `nameByteLimit`.
-    public nonisolated static func nameTooLong(_ name: String?) -> Bool {
-        (name?.utf8.count ?? 0) > nameByteLimit
-    }
-
-    /// The error a control request carrying an over-long name gets, nil when `raw` fits.
-    public static func nameLimitError(_ raw: String?) -> String? {
-        guard nameTooLong(raw.flatMap { TerminalText.sanitized($0).trimmedOrNil }) else { return nil }
-        return "session name must be at most \(nameByteLimit) UTF-8 bytes"
     }
 }

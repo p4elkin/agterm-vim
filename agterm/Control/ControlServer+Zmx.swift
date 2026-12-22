@@ -258,13 +258,12 @@ extension ControlServer {
         await attachRemoteSession(host: host, session: session, window: window, workspace: nil)
     }
 
-    func attachRemoteSession(host: String, session: String, window: String?,
-                             workspace target: ControlAttachWorkspace?) async -> ControlResponse {
-        await attachRemoteSession(host: host, session: session, window: window, target: target)
+    func attachRemoteSession(host: String, session: String, window: String?, recordsHistory: Bool) async -> ControlResponse {
+        await attachRemoteSession(host: host, session: session, window: window, workspace: nil, recordsHistory: recordsHistory)
     }
 
-    private func attachRemoteSession(host: String, session: String, window: String?,
-                                     target: ControlAttachWorkspace?) async -> ControlResponse {
+    func attachRemoteSession(host: String, session: String, window: String?, workspace target: ControlAttachWorkspace?,
+                             select: Bool = true, recordsHistory: Bool = false) async -> ControlResponse {
         let found: (remote: ControlRemoteSession, tree: ControlRemoteTree)
         switch await discoverRemote(host: host, session: session) {
         case .failure(let response): return response
@@ -274,7 +273,8 @@ extension ControlServer {
             switch resolveOpenWindow(window) {
             case .failure(let response): return response
             case .success(let (_, store)):
-                return await attachRemotePageRow(found.remote, tree: found.tree, host: host, in: store, workspace: target)
+                return await attachRemotePageRow(found.remote, tree: found.tree, host: host, in: store, workspace: target,
+                                                 select: select, recordsHistory: recordsHistory)
             }
         }
         // a companion joins its parent's group when exactly one row here shows that parent, else it stands alone
@@ -282,7 +282,8 @@ extension ControlServer {
             let parents = attachedParentRows(of: found.remote, tree: found.tree, host: host, in: store)
             if parents.count == 1, let parent = parents.first, let workspace = store.workspace(forSession: parent.id)?.id {
                 return attach(found.remote, from: found.tree, host: host,
-                              placement: RemotePlacement(store: store, workspace: workspace, parent: parent.id))
+                              placement: RemotePlacement(store: store, workspace: workspace, parent: parent.id, select: select,
+                                                         recordsHistory: recordsHistory))
             }
         }
         let row: RemoteRow
@@ -290,7 +291,8 @@ extension ControlServer {
         case .failure(let response): return response
         case .success(let built): row = built
         }
-        switch attachRemoteRow(row, window: window, destination: nil, workspace: target) {
+        switch attachRemoteRow(row, window: window, destination: nil, workspace: target,
+                               select: select, recordsHistory: recordsHistory) {
         case .refused(let response): return response
         case .inserted(let created): return ControlResponse(ok: true, result: ControlResult(id: created.id.uuidString))
         }
@@ -341,7 +343,8 @@ extension ControlServer {
     /// appended, selected, to `target` or the current workspace; a destination's workspace is re-checked here because
     /// the round trip can outlive it.
     private func attachRemoteRow(_ row: RemoteRow, window: String?, destination: RemoteDestination?,
-                                 workspace target: ControlAttachWorkspace? = nil) -> RemoteRowInsert {
+                                 workspace target: ControlAttachWorkspace? = nil, select: Bool = true,
+                                 recordsHistory: Bool = false) -> RemoteRowInsert {
         let store: AppStore
         switch resolveOpenWindow(window) {
         case .failure(let response): return .refused(response)
@@ -364,7 +367,7 @@ extension ControlServer {
             case .success(let resolved):
                 // created only now: discovery and lookup can no longer refuse, only a payload agterm cannot address
                 guard let workspace = resolved.workspace(in: store) else { return .refused(Self.workspaceNotCreated) }
-                placement = RemotePlacement(store: store, workspace: workspace)
+                placement = RemotePlacement(store: store, workspace: workspace, select: select, recordsHistory: recordsHistory)
             }
         }
         // attaching is the user asking for the session HERE, so every pane claims the lead at once
@@ -436,7 +439,7 @@ extension ControlServer {
         return .success(RemoteRow(host: host, endpoint: tree.endpoint, sessionName: remote.name, remoteSessionID: remote.id,
                                   presentationVersion: tree.presentation, left: left,
                                   right: byRole[.right], splitAxis: remote.splitAxis.flatMap(SplitAxis.init(rawValue:)),
-                                  name: remote.name, namePending: false, originHeadless: tree.headless == true,
+                                  name: remote.name, cwd: remote.cwd, originHeadless: tree.headless == true,
                                   companions: remote.companions?.map(\.id), originParent: remote.parent))
     }
 
@@ -449,6 +452,8 @@ extension ControlServer {
         /// position is the row's place in the workspace; nil appends it.
         var position: Int?
         var select = true
+        /// recordsHistory makes a selecting placement a Back/Forward visit, for a GUI action.
+        var recordsHistory = false
         /// claimLead is the user asking for the session here; a row the origin's membership brought in takes no lead.
         var claimLead = true
     }
@@ -490,14 +495,12 @@ extension ControlServer {
             return .refused(ControlResponse(ok: false, error: "\(row.host) reported a session agterm cannot address"))
         }
         let store = placement.store
-        // the LOCAL working directory, not the remote one: libghostty chdirs the ssh process here, and a
-        // path that exists on the far side may not exist on this Mac. The attached shell reports its real
-        // cwd through the terminal stream anyway.
-        guard let created = store.addSession(toWorkspace: placement.workspace, cwd: NSHomeDirectory(),
+        // `Session.localWorkingDirectory` starts the local ssh launch in home when the origin's path is missing here
+        guard let created = store.addSession(toWorkspace: placement.workspace, cwd: row.cwd ?? NSHomeDirectory(),
                                              command: primary, name: row.name, wait: true,
                                              at: placement.position, select: placement.select,
                                              remoteHost: row.host, remoteSessionID: row.remoteSessionID,
-                                             parentID: placement.parent) else {
+                                             parentID: placement.parent, recordsHistory: placement.recordsHistory) else {
             return .refused(ControlResponse(ok: false, error: "could not create the session"))
         }
         if let split {
@@ -534,7 +537,7 @@ extension ControlServer {
         store.bindRemote(RemoteBinding(remoteSessionID: row.remoteSessionID, daemonsByLocalPane: daemons,
                                        presentationVersion: row.presentationVersion, origin: origin,
                                        originHeadless: row.originHeadless),
-                         forSession: created.id, namePending: row.namePending)
+                         forSession: created.id)
         if let members = row.companions { store.baselineCompanions(members, forSession: created.id) }
         if let parent = row.originParent {
             library.markOriginCompanionsHandled([row.remoteSessionID], parent: parent, host: row.host, endpoint: row.endpoint)
@@ -841,8 +844,8 @@ struct RemoteRow {
     /// The name the row is created with. The origin owns it, and its first snapshot corrects a seed that was
     /// only the origin's automatic name.
     let name: String?
-    /// A rename made on this Mac, saved before the origin confirmed it; it goes out with the first snapshot.
-    let namePending: Bool
+    /// The origin's working directory when discovered, which names an unnamed row; nil on a restored row.
+    var cwd: String?
     /// The origin reported `headless` in its tree; a restored row does not know and says false.
     var originHeadless = false
     /// The origin's companions of the session when discovered, the baseline its membership is followed from; a

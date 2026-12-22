@@ -365,8 +365,7 @@ extension AppStorePaneTests {
         #expect(store.setRebasedHidden(session.id, id: overlay.id, true) == nil)
         #expect(heard == [true])
         if overHud {
-            #expect(store.openHud(session.id, command: "hud", spec: HudSpec(message: "x"), file: "/tmp/h",
-                                  size: HudPanelSize(widthPercent: 30, heightPercent: 10)))
+            #expect(store.openHud(session.id, spec: HudSpec(message: "x"), size: HudPanelSize(widthPercent: 30, heightPercent: 10)))
         }
         #expect(store.sessionSlotFree(session))
         let generation = session.overlaySlotGeneration

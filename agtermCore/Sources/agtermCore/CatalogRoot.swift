@@ -76,10 +76,11 @@ public enum HeadlessCommandPolicy {
     static let physicalWindowCommands: Set<Command> = [
         .windowNew, .windowSelect, .windowGo, .windowClose, .windowRename, .windowDelete, .windowResize,
         .windowMove, .windowZoom, .windowFullscreen, .windowMinimize, .windowRemoteOpen,
-        .sidebar, .sidebarMode, .sidebarFlaggedLayout, .sidebarDensity, .sidebarExpand, .sidebarCollapse,
-        .sidebarWidth, .fontInc, .fontDec, .fontReset, .quick, .quickType, .quickText, .dashboard,
-        .surfaceZoom, .themeSet, .themeList, .keymapReload, .keymapList, .keymapRun,
-        .configReload, .browserClear, .browserLinks,
+        .sidebar, .sidebarMode, .sidebarFlaggedLayout, .sidebarDensity, .sidebarWorkspaceWeight, .sidebarExpand,
+        .sidebarCollapse, .sidebarWidth, .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload,
+        .sidebarPanelCollapse, .sidebarPanelExpand, .sidebarProjectionSet, .sidebarProjectionShow, .sidebarProjectionDelete, .fontInc, .fontDec, .fontReset, .quick, .quickType, .quickText, .dashboard,
+        .surfaceZoom, .themeSet, .themeList, .keymapReload, .keymapList, .keymapRun, .keymapRunPane,
+        .configReload, .browserClear, .browserLinks, .insert,
     ]
 
     /// physicalWindowRefusal is the error for a command that only a Mac window can carry out, nil for any other.

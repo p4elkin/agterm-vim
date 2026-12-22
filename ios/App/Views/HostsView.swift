@@ -4,14 +4,17 @@ import SwiftUI
 struct HostsView: View {
     let model: HostsModel
     @State private var adding = false
+    @State private var settings = false
     @State private var path: [Route] = []
     @State private var failure: String?
+    @AppStorage(PhoneLook.key) private var look = PhoneLook.system
 
     /// Route is a screen pushed over the host list.
     enum Route: Hashable {
         case host(Host.ID)
         case mismatch(Host.ID)
         case pane(Host.ID, PaneSession)
+        case page(Host.ID, PageSession)
     }
 
     var body: some View {
@@ -37,25 +40,45 @@ struct HostsView: View {
                 }
             }
             .navigationTitle("Hosts")
+            .toolbarTitleDisplayMode(.inlineLarge)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") { settings = true }
+                        .accessibilityIdentifier("hosts-settings")
+                }
+            }
             .sheet(isPresented: $adding) {
                 AddHostView(model: model) { adding = false }
             }
+            .sheet(isPresented: $settings) {
+                SettingsView { settings = false }
+            }
             .navigationDestination(for: Route.self) { destination($0) }
             .onChange(of: path) { _, path in
-                guard case .pane(let host, let pane)? = path.last else { return model.showing = nil }
-                model.showing = (host, pane.sessionID)
+                model.showing = switch path.last {
+                case .pane(let host, let pane): (host, pane.sessionID)
+                case .page(let host, let page): (host, page.sessionID)
+                default: nil
+                }
             }
             .onChange(of: model.opening, initial: true) { _, id in
                 guard let id else { return }
                 model.opening = nil
                 guard model.store.hosts.contains(where: { $0.id == id }) else { return }
                 adding = false
+                settings = false
                 // the alert's pane follows within a moment, and a host push still animating then takes it back when it ends
                 var instant = Transaction()
                 instant.disablesAnimations = true
                 withTransaction(instant) { path = [.host(id)] }
             }
         }
+        .preferredColorScheme(scheme)
+    }
+
+    private var scheme: ColorScheme? {
+        if case .pane(_, let pane) = path.last, let dark = pane.screen.hostDark { return dark ? .dark : .light }
+        return look.scheme
     }
 
     @ViewBuilder
@@ -74,13 +97,19 @@ struct HostsView: View {
             }
         case .pane(let id, let pane):
             if let sessions = model.sessions[id] { PaneView(pane: pane, sessions: sessions) }
+        case .page(let id, let page):
+            if let sessions = model.sessions[id] { PageView(page: page, sessions: sessions) }
         }
     }
 
-    /// show pushes a pane over its host's list, only while that list is the screen under it.
-    private func show(_ pane: PaneSession, on id: Host.ID) {
+    /// show pushes a session's screen over its host's list, only while that list is the screen under it.
+    private func show(_ opened: HostSessions.Opened, on id: Host.ID) {
         guard path.first == .host(id) else { return }
-        let next: [Route] = [.host(id), .pane(id, pane)]
+        let screen: Route = switch opened {
+        case .pane(let pane): .pane(id, pane)
+        case .page(let page): .page(id, page)
+        }
+        let next: [Route] = [.host(id), screen]
         if path != next { path = next }
     }
 
@@ -149,20 +178,27 @@ struct HostRow: View {
         case .connecting, .reconnecting, .idle:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text(link.state == .connecting ? "connecting…" : "reconnecting…").font(.caption).foregroundStyle(.secondary)
+                Text(link.state == .connecting ? "connecting…" : Self.reconnecting(link.failure)).font(.caption).foregroundStyle(.secondary)
             }
         case .unreachable:
-            Text(Self.unreachable(lastSeen: host.lastSeen)).font(.caption).foregroundStyle(.secondary)
+            Text(Self.unreachable(lastSeen: host.lastSeen, reason: link.failure)).font(.caption).foregroundStyle(.secondary)
         case .stopped(let reason):
             Text(Self.stopped(reason)).font(.caption).foregroundStyle(.orange)
         }
     }
 
-    static func unreachable(lastSeen: Date?, now: Date = Date()) -> String {
-        guard let lastSeen else { return "not reachable" }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return "not reachable · last seen \(formatter.localizedString(for: lastSeen, relativeTo: now))"
+    static func unreachable(lastSeen: Date?, reason: String?, now: Date = Date()) -> String {
+        var parts = ["not reachable"] + [reason].compactMap { $0 }
+        if let lastSeen {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .short
+            parts.append("last seen \(formatter.localizedString(for: lastSeen, relativeTo: now))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func reconnecting(_ reason: String?) -> String {
+        (["reconnecting…"] + [reason].compactMap { $0 }).joined(separator: " · ")
     }
 
     static func stopped(_ reason: LinkError) -> String {
@@ -185,7 +221,7 @@ struct HostSummary: View {
             if let text = Self.text(summary) {
                 Text(text).font(.caption).foregroundStyle(.secondary)
             }
-            if let worst = summary.worst { StatusMark(state: worst) }
+            if let worst = summary.worst { StatusMark(status: worst) }
         }
         .accessibilityIdentifier("hosts-summary")
     }

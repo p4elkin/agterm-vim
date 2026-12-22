@@ -11,17 +11,17 @@
   <span class="path" id="path"></span>
   <span id="error"></span>
   <span class="spacer"></span>
-  <button type="button" id="room-btn" hidden>Room <span class="n">0</span><span class="key">r</span></button>
-  <button type="button" id="inbox-btn" hidden>Inbox <span class="n">0</span><span class="key">i</span></button>
-  <button type="button" id="count">Notes <span class="n">0</span><span class="key">m</span></button>
-  <button type="button" id="notes-btn">Hide notes<span class="key">s</span></button>
-  <button type="button" id="toc-btn">Contents<span class="key">t</span></button>
-  <button type="button" id="file-btn">File note<span class="key">f</span></button>
-  <button type="button" id="cancel-btn">Cancel<span class="key">esc</span></button>
-  <button type="button" id="send-btn" hidden>Send<span class="key">⇧⌘↵</span></button>
-  <button type="button" id="submit-btn" class="primary">Submit<span class="key">⌘↵</span></button>
+  <button type="button" id="room-btn" hidden><span class="lbl">Room</span> <span class="n">0</span><span class="key">r</span></button>
+  <button type="button" id="inbox-btn" hidden><span class="lbl">Inbox</span> <span class="n">0</span><span class="key">i</span></button>
+  <button type="button" id="count"><span class="lbl">Notes</span> <span class="n">0</span><span class="key">m</span></button>
+  <button type="button" id="notes-btn"><span class="lbl">Hide notes</span><span class="key">s</span></button>
+  <button type="button" id="toc-btn"><span class="lbl">Contents</span><span class="key">t</span></button>
+  <button type="button" id="file-btn"><span class="lbl">File note</span><span class="key">f</span></button>
+  <button type="button" id="cancel-btn"><span class="lbl">Cancel</span><span class="key">esc</span></button>
+  <button type="button" id="send-btn" hidden><span class="lbl">Send</span><span class="key">⇧⌘↵</span></button>
+  <button type="button" id="submit-btn" class="primary"><span class="lbl">Submit</span><span class="key">⌘↵</span></button>
 </header>
-<div id="toc" hidden><div class="toc-panel"><input class="toc-q" type="text" placeholder="search headings" autocomplete="off" spellcheck="false"><div class="toc-list"></div></div></div>
+<div id="toc" hidden><div class="toc-panel"><input class="toc-q" type="text" placeholder="search headings" autocomplete="off" spellcheck="false"><div class="toc-list" tabindex="-1"></div></div></div>
 <aside id="room" hidden><div class="room-head">Room<button type="button" class="room-close">Close<span class="key">r</span></button></div><div class="room-list"></div></aside>
 <div id="sheet">
   <div id="bands"></div>
@@ -276,7 +276,7 @@
       const el = key === 'file' ? null : findBlock(key);
       return el ? placeAfter(el, ed, lastCard(key) || el) : document.getElementById('file-slot').appendChild(ed);
     },
-    store: (v, kind) => storeNote(key, v, kind),
+    store: (v, kind) => { storeNote(key, v, kind); liftRefusal(); },
     done: () => renderNote(key),
   });
 
@@ -471,6 +471,12 @@
     const i = cur ? blocks.indexOf(cur) : -1;
     if (ev.key === 'j' || ev.key === 'ArrowDown') { ev.preventDefault(); setCur(blocks[Math.min(i + 1, blocks.length - 1)]); }
     if (ev.key === 'k' || ev.key === 'ArrowUp') { ev.preventDefault(); setCur(blocks[Math.max(i - 1, 0)]); }
+    // a wide table scrolls in its own box, which WebKit does not keyboard-scroll without a focusable element in it
+    const table = cur && cur.closest('table');
+    if (table && !ev.shiftKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+      ev.preventDefault();
+      table.scrollBy({left: ev.key === 'ArrowRight' ? 40 : -40, behavior: 'instant'});
+    }
     if (ev.key === 'PageDown' || ev.key === 'PageUp') pageKey(ev, ev.key === 'PageDown' ? 1 : -1);
     if (ev.key === 'Home' || ev.key === 'End') {
       ev.preventDefault();
@@ -504,6 +510,7 @@
   updateCount();
   if (notes.size || answers.size) resendDraft();
   startRoom();
+  restSubmit();
   layout();
   if (document.fonts) document.fonts.ready.then(layout);
 })();

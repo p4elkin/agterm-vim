@@ -31,20 +31,28 @@ extension ControlServer {
         return ControlResponse(ok: true)
     }
 
-    /// Set the frontmost window's sidebar VIEW mode (tree vs the flagged view), distinct from
-    /// `setSidebarVisibility`. Delta-computed so a no-op mode skips the write; unknown mode + no window error.
     func setSidebarViewMode(_ mode: ControlSidebarViewMode) -> ControlResponse {
-        guard let store = library.activeStore else {
-            return ControlResponse(ok: false, error: "no open window")
+        setSidebarViewMode(mode, window: nil)
+    }
+
+    /// setSidebarViewMode sets a window's sidebar view mode, the frontmost window's when `window` is nil.
+    func setSidebarViewMode(_ mode: ControlSidebarViewMode, window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { store in
+            store.applySidebarViewMode(mode)
+            return ControlResponse(ok: true)
         }
-        let want: SidebarMode
-        switch mode {
-        case .tree: want = .tree
-        case .flagged: want = .flagged
-        case .toggle: want = store.sidebarMode == .tree ? .flagged : .tree
-        }
-        store.setSidebarMode(want)
-        return ControlResponse(ok: true)
+    }
+
+    func setSidebarProjection(_ name: String, sessions: [String], window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { $0.setProjection(name, targets: sessions) }
+    }
+
+    func showSidebarProjection(_ name: String, window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { store in ProjectionError.response { () throws(ProjectionError) in try store.showProjection(name) } }
+    }
+
+    func deleteSidebarProjection(_ name: String, window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { store in ProjectionError.response { () throws(ProjectionError) in try store.deleteProjection(name) } }
     }
 
     /// `sidebar.parked`: show / hide / toggle the drawing of PARKED rows. No scope drives the window's
@@ -101,6 +109,11 @@ extension ControlServer {
         }
         settingsModel.setSidebarDensity(want)
         return ControlResponse(ok: true, result: ControlResult(text: want.rawValue))
+    }
+
+    func setSidebarWorkspaceWeight(_ weight: SidebarWorkspaceWeight) -> ControlResponse {
+        settingsModel.setSidebarWorkspaceWeight(weight)
+        return ControlResponse(ok: true, result: ControlResult(text: weight.rawValue))
     }
 
     /// Expand every workspace in a window's sidebar tree; `--window` picks the OPEN target, default frontmost.
@@ -198,7 +211,7 @@ extension ControlServer {
         return ControlResponse(ok: true, result: ControlResult(keymap: payload))
     }
 
-    func runCustomCommand(name: String, target: String?, window: String?) -> ControlResponse {
+    func runCustomCommand(name: String, target: String?, window: String?, paneID: String?) -> ControlResponse {
         // the keymap parser keeps one command per name, so a name addresses at most one
         guard let command = settingsModel.keymap.commands.first(where: { $0.name == name }) else {
             return ControlResponse(ok: false, error: "no custom command named \(name)")
@@ -210,7 +223,14 @@ extension ControlServer {
             guard let session = store.session(withID: id) else {
                 return ControlResponse(ok: false, error: "no such session")
             }
-            if let failure = runner.run(command, session: session, in: store) {
+            var pane: OverlayPane?
+            var identity: UUID?
+            switch session.panePlacement(nil, paneID: paneID, requireVisible: false,
+                                         invalidPaneError: "a custom command runs in the left or right pane") {
+            case let .resolved(resolvedIdentity, resolved): (identity, pane) = (resolvedIdentity, resolved)
+            case .rejected(let response): return response
+            }
+            if let failure = runner.run(command, session: session, in: store, pane: pane, paneIdentity: identity) {
                 return ControlResponse(ok: false, error: "\(name) did not start: \(failure)")
             }
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
@@ -242,6 +262,16 @@ extension ControlServer {
         return ControlResponse(ok: true, result: ControlResult(hooks: payload))
     }
 
+    /// listRemotes waits for a self check still running on the last edit, so a fresh entry is never misreported.
+    func listRemotes() async -> ControlResponse {
+        let remotes = settingsModel.remotes
+        await remotes.settled()
+        let entries = remotes.entries.map {
+            ControlRemoteEntry(destination: $0.destination, label: $0.label, isSelf: remotes.selfDestinations.contains($0.destination))
+        }
+        return ControlResponse(ok: true, result: ControlResult(remotes: ControlRemoteList(entries: entries)))
+    }
+
     /// Which app is serving this socket. App-global: no target, no `--window`, and no window needs to be
     /// open, which is what makes it usable as a preflight from a keymap-launched script — those inherit the
     /// app's launchd environment and so carry no `TERM_PROGRAM_VERSION`.
@@ -257,9 +287,19 @@ extension ControlServer {
     /// Every menu-bar item carrying a key equivalent, in the same kitty syntax the keymap uses so a caller can
     /// compare the lists. Only the app target reads `NSApp.mainMenu`, so this is `keymap.list`'s app-side half.
     @MainActor
-    private static func liveMenuKeyEquivalents() -> [ControlKeymapMenuItem] {
-        (NSApp.mainMenu?.items ?? []).flatMap { topItem in
+    private static func liveMenuKeyEquivalents(in mainMenu: NSMenu? = NSApp.mainMenu) -> [ControlKeymapMenuItem] {
+        (mainMenu?.items ?? []).flatMap { topItem in
             topItem.submenu.map { collectKeyEquivalents(in: $0, menu: topItem.title) } ?? []
+        }
+    }
+
+    /// Whether a disabled agterm menu-bar item, at any depth, carries `chord` as its key equivalent. SwiftUI drops a
+    /// disabled item's action, so agterm's own report `menuAction:` or none, while a stock item keeps its selector.
+    @MainActor
+    static func menuDisables(_ chord: Chord, in mainMenu: NSMenu?) -> Bool {
+        let wanted = chord.displayString
+        return liveMenuKeyEquivalents(in: mainMenu).contains {
+            $0.chord == wanted && $0.enabled == false && ($0.selector == nil || $0.selector == "menuAction:")
         }
     }
 

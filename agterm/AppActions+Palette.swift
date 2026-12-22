@@ -24,15 +24,17 @@ extension AppActions {
         return PaletteContext(
             canRemoveWorkspace: activeStore?.canCloseWorkspace == true,
             hasFlaggedSessions: (activeStore?.clearableFlagCount ?? 0) > 0,
-            sidebarShowsWorkspaceTree: activeStore?.sidebarMode == .tree,
+            sidebarShowsWorkspaceTree: activeStore?.showsOrdinaryTree == true,
             sidebarShowsWorkspaceRows: activeStore?.rendersWorkspaceRows(flaggedLayout: GhosttyApp.shared.flaggedViewLayout) == true,
-            sidebarShowsFlaggedOnly: activeStore?.sidebarMode == .flagged,
+            sidebarShowsFlaggedOnly: activeStore.map { !$0.showsOrdinaryTree } == true,
             activeSessionFlagged: activeStore?.activeSession?.flagged == true,
             hasMarkedWorkspaces: activeStore?.focusedWorkspaceIDs.isEmpty == false,
             activeWorkspaceMarked: activeStore?.isCurrentWorkspaceFocusMember == true,
             activeWorkspaceCollapsed: activeStore?.isCurrentWorkspaceCollapsed == true,
             canStepWorkspaces: activeStore?.canStepWorkspaces == true,
             canStepWindows: library.canStepWindows,
+            canGoBack: activeStore?.canNavigateHistory(.back) == true,
+            canGoForward: activeStore?.canNavigateHistory(.forward) == true,
             activeSessionHasSplit: activeStore?.activeSession?.hasSplit == true,
             activeSplitAxis: activeStore?.activeSession?.splitAxis,
             hasPendingClose: activeStore?.pendingCloseSummary != nil || activeStore?.remoteActions?.undoIDs.isEmpty == false
@@ -46,8 +48,10 @@ extension AppActions {
             hasRemotes: !configuredRemotes.isEmpty,
             terminalZoomActive: terminalZoomActive,
             dashboardOpen: frontmostDashboard?.isOpen == true,
+            hasDashboardContent: activeStore?.recentSessions(limit: 1).isEmpty == false,
             pickerActive: pickActive(for: library.activeWindowID),
             activeSessionHasOverlay: activeStore?.activeSession?.hideableOverlaySlots(nil).isEmpty == false,
+            activeSessionShowsPage: !quickTerminal.holdsKey && activeStore?.activeSession?.reloadablePage != nil,
             activeSessionIsPage: activeStore?.activeSession?.content == .page,
             activeSessionIsCompanion: activeStore?.activeSession?.parentID != nil,
             activeSessionIsRemote: activeStore?.activeSession?.remoteHost != nil,
@@ -56,7 +60,9 @@ extension AppActions {
             remoteHasDetached: activeStore?.remoteActions?.mirror.detachedItems.isEmpty == false,
             marksBlocked: activeStore?.marksBlocked == true,
             activeWorkspaceIsRoot: activeStore?.isCurrentWorkspaceRoot == true,
-            hasRootWorkspace: activeStore?.rootWorkspace != nil
+            hasRootWorkspace: activeStore?.rootWorkspace != nil,
+            hasSnoozed: hasSnoozedAcrossWindows,
+            hasNavigableSessions: activeStore?.navigableSessions.isEmpty == false
         )
     }
 
@@ -106,6 +112,8 @@ extension AppActions {
         case .nextWindow: selectNextWindow()
         case .firstSession: selectFirstSession()
         case .lastSession: selectLastSession()
+        case .sessionBack: selectSessionBack()
+        case .sessionForward: selectSessionForward()
         case .showAttention: openAttentionPalette()
         case .toggleSplit: toggleSplit()
         case .toggleHorizontalSplit: toggleHorizontalSplit()
@@ -114,6 +122,7 @@ extension AppActions {
         case .toggleScratch: toggleScratch()
         case .toggleRebased: performRebasedToggle()
         case .toggleOverlay: toggleOverlays()
+        case .reloadPage: reloadPage()
         case .toggleTerminalZoom: toggleTerminalZoom()
         case .toggleSidebar: toggleSidebar()
         case .toggleFlag: toggleFlagActiveSession()
@@ -151,17 +160,22 @@ extension AppActions {
         case .toggleWorkspaceCollapse: toggleActiveWorkspaceCollapse()
         case .focusLeftPane: focusPane(.main)
         case .focusRightPane: focusPane(.split)
+        case .snooze1h, .snooze4h, .snooze8h, .snooze1d, .snooze2d, .snooze1w:
+            if let preset = command.snoozePreset { snoozeActiveSession(preset: preset) }
+        case .goToSnoozed: openSnoozedPalette()
         }
     }
 
     /// Run a built-in action fired by `CustomCommandRunner`'s key monitor in `window` — a `map` line's
     /// alternative beyond the menu key equivalent. The MENU chord is the reference behavior: an alternative of
     /// a line does what its menu-bound sibling does, so it runs the palette row's body behind
-    /// `isEnabled(in:)`, the predicate the menu item spells as its `.disabled(…)`. The rest go through
+    /// `isEnabled(in:)`, the predicate the menu item spells as its `.disabled(…)`; `reload_page` adds
+    /// `pageReloadChordAllowed`, which its menu item applies to the chord instead. The rest go through
     /// `paletteLessHandler(for:)`, whose entry points carry their gate themselves.
     func perform(_ action: BuiltinAction, in window: NSWindow?) {
         if let command = PaletteCommand.allCases.first(where: { $0.builtinAction == action }) {
             guard command.isEnabled(in: paletteContext) else { return }
+            if command == .reloadPage, !pageReloadChordAllowed { return }
             // the MENU's close rung, not the palette's: with no cover and no session left to close, ⌘W closes
             // the window — the zero-session window a keybind still fires in. The menu's other rung, an
             // auxiliary key window keeping its own ⌘W, is unreachable here: the monitor fires only inside an
@@ -392,7 +406,7 @@ extension AppActions {
             // a palette pick is user-initiated: note activity so it buys the full idle grace before
             // auto-follow can pull the selection back.
             store.noteUserActivity()
-            let indicator = store.selectSession(id)
+            let indicator = store.openSession(id)
             // reveal the picked session's blocked pane (no-op without a pane-tagged block), async so it runs
             // AFTER the palette closes and its focus-restore, winning the focus race.
             DispatchQueue.main.async { self?.revealActiveBlockedPane(captured: indicator) }
@@ -447,7 +461,7 @@ extension AppActions {
 
     // defer until the launching action palette has dismissed: its runItem closes the controller right after
     // the launcher returns, so a synchronous open would be undone.
-    private func openDeferred(_ mode: PaletteMode) {
+    func openDeferred(_ mode: PaletteMode) {
         guard !terminalZoomActive, !pickActive(for: library.activeWindowID) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.terminalZoomActive,

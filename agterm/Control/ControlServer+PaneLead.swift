@@ -25,7 +25,7 @@ extension ControlServer {
         guard let name = surface.zmxSessionName, let client = zmxClient else {
             // an attached pane's daemon is on another Mac, out of reach of a synchronous read
             return covered
-                ? .refused("pane is in use on the Mac it runs on; take the lead to drive it from here") : .surface
+                ? .refused("pane is in use on another device; take the lead to drive it from here") : .surface
         }
         return !covered && viewport ? .surface : .daemon(name: name, client: client)
     }
@@ -87,6 +87,19 @@ extension ControlServer {
         // a reconnect or the unowned retry attaches without the claim; its first report takes the lead
         if reattaching, book.states[identity]?.attachment.claim == false { book.claimOnReport(pane: identity) }
         return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
+    }
+
+    /// leadRestartedPane takes the lead of a pane that a `session.restart` from this Mac replaced on its origin, with a
+    /// fresh claiming attach: at the reply the old attachment may still read leader or not have reported yet, so its
+    /// role says nothing about the replacement. The layout is read at the reply, which may differ from the request's.
+    func leadRestartedPane(_ identity: UUID, session id: UUID) {
+        guard let session = library.store(forSession: id)?.session(withID: id),
+              let role = session.paneRole(forIdentity: identity), session.rendersPane(role),
+              let view = (role == .left ? session.surface : session.splitSurface) as? GhosttySurfaceView,
+              !view.isDestroyed else { return }
+        // a pending reconnect would later replace the claiming attach with its own, unclaimed one
+        RemoteReconnectBook.shared.cancel(pane: identity)
+        PaneLead.reattach?(view, true)
     }
 
     /// `session.text` answered by the daemon, nil when the pane's own surface is the source.

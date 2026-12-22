@@ -45,6 +45,16 @@ extension ControlDispatcher {
         }
     }
 
+    /// overlayFlagError refuses `--respawn` without a command and `--esc` without a URL page.
+    private static func overlayFlagError(_ args: ControlArgs?, page: HtmlSource?, rebased: Bool) -> String? {
+        if args?.respawn == true, page != nil || rebased {
+            return rebased ? OverlayRespawnError.withRebased : OverlayRespawnError.needsCommand
+        }
+        guard let esc = args?.esc else { return nil }
+        guard page?.kind == .url else { return OverlayHtmlError.escRequiresURL }
+        return PageEscape(rawValue: esc) == nil ? OverlayHtmlError.escValue : nil
+    }
+
     /// Validates the overlay commands before the host resolves the session or touches its slots.
     func dispatchSessionOverlayCommand(_ request: ControlRequest) -> ControlResponse {
         switch request.cmd {
@@ -63,11 +73,10 @@ extension ControlDispatcher {
             case .page(let source): page = source; rebased = false
             case .rebased: page = nil; rebased = true
             }
-            if request.args?.respawn == true, page != nil || rebased {
-                return ControlResponse(ok: false, error: rebased ? OverlayRespawnError.withRebased : OverlayRespawnError.needsCommand)
-            }
+            if let error = Self.overlayFlagError(request.args, page: page, rebased: rebased) { return ControlResponse(ok: false, error: error) }
             let rebasedDiff: RebasedDiff?
             if case .diff(let diff, _) = rebasedView { rebasedDiff = diff } else { rebasedDiff = nil }
+            let esc = request.args?.esc.flatMap(PageEscape.init)
             if let color = request.args?.color, !WatermarkConfig.isValidColorHex(color) {
                 return ControlResponse(ok: false, error: "invalid color: \(color) (#rrggbb)")
             }
@@ -107,6 +116,7 @@ extension ControlDispatcher {
                                                 chromeless: request.args?.chromeless ?? false,
                                                 persistent: request.args?.persistent ?? false,
                                                 browse: request.args?.browse ?? false,
+                                                esc: esc,
                                                 rebased: rebased,
                                                 rebasedDiff: rebasedDiff,
                                                 rebasedView: rebasedView,
@@ -484,6 +494,15 @@ extension ControlDispatcher {
         case .rejected(let response): return response
         case .pane(let pane):
             return await actions.setSessionOverlayFollow(request.target, window: request.args?.window, pane: pane, mode: mode)
+        }
+    }
+
+    func dispatchSessionOverlayPage(_ request: ControlRequest) async -> ControlResponse {
+        switch parseOverlayPane(request.args?.pane) {
+        case .rejected(let response): return response
+        case .pane(let pane):
+            return await actions.readSessionOverlayPage(request.target, window: request.args?.window, pane: pane,
+                                                        visibleText: request.args?.visibleText ?? false)
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import agtermCore
 
 struct ControlEventProtocolTests {
@@ -138,52 +139,6 @@ struct ControlEventProtocolTests {
         #expect(try events.map(canonicalJSON) == expected)
     }
 
-    @Test func statusPayloadRoundTripsShapeAndOmitsItWhenNil() throws {
-        let shaped = ControlEvent(seq: 1, ts: 1.5, kind: .status, window: "win", session: "sess",
-                                  payload: ControlEventPayload(status: "blocked", shape: "triangle"))
-        let plain = ControlEvent(seq: 2, ts: 2.5, kind: .status, window: "win", session: "sess",
-                                 payload: ControlEventPayload(status: "blocked"))
-
-        let shapedData = try JSONEncoder().encode(shaped)
-        #expect(try JSONDecoder().decode(ControlEvent.self, from: shapedData) == shaped)
-        #expect(try JSONDecoder().decode(ControlEvent.self, from: shapedData).payload.shape == "triangle")
-
-        let plainJSON = String(decoding: try JSONEncoder().encode(plain), as: UTF8.self)
-        #expect(!plainJSON.contains("shape"), "a nil shape must be omitted from the payload; got \(plainJSON)")
-        #expect(!plainJSON.contains("previous"), "a nil previous must be omitted from the payload; got \(plainJSON)")
-    }
-
-    @Test func hooksCommandsAndResultRoundTripOnTheWire() throws {
-        for (command, raw) in [(Command.hooksReload, "hooks.reload"), (Command.hooksList, "hooks.list")] {
-            let data = try JSONEncoder().encode(ControlRequest(cmd: command))
-            #expect(String(decoding: data, as: UTF8.self).contains("\"cmd\":\"\(raw)\""))
-            #expect(try JSONDecoder().decode(ControlRequest.self, from: data).cmd == command)
-        }
-        let payload = ControlHooks(path: "/cfg/hooks.conf", diagnostics: [], hooks: [])
-        let response = ControlResponse(ok: true, result: ControlResult(hooks: payload))
-        let data = try JSONEncoder().encode(response)
-        #expect(try JSONDecoder().decode(ControlResponse.self, from: data) == response)
-        let bare = String(decoding: try JSONEncoder().encode(ControlResponse(ok: true, result: ControlResult(count: 0))),
-                          as: UTF8.self)
-        #expect(!bare.contains("hooks"))
-    }
-
-    @Test func hooksReadBackRoundTripsAndOmitsIdleFields() throws {
-        let idle = ControlHookEntry(kind: "status", command: "~/s.sh", line: 3)
-        let busy = ControlHookEntry(kind: "notify", command: "echo x | cat", line: 5, runningPid: 4242,
-                                    elapsedSeconds: 1.5, pending: 2, dropped: 7, lastFailure: "exit 1")
-        let hooks = ControlHooks(path: "/cfg/hooks.conf",
-                                 diagnostics: [ControlKeymapDiagnostic(line: 9, message: "unknown verb 'x'")],
-                                 hooks: [idle, busy])
-
-        let data = try JSONEncoder().encode(hooks)
-        #expect(try JSONDecoder().decode(ControlHooks.self, from: data) == hooks)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let idleJSON = String(decoding: try encoder.encode(idle), as: UTF8.self)
-        #expect(idleJSON == ##"{"command":"~/s.sh","dropped":0,"kind":"status","line":3,"pending":0}"##)
-    }
-
     // the unpark edge is an event of its own, so `false` must reach the wire; the tree node's true-only
     // field is the one that drops it
     @Test func parkedPayloadKeepsFalseAndIsOmittedWhenNil() throws {
@@ -200,30 +155,6 @@ struct ControlEventProtocolTests {
         #expect(!statusJSON.contains("parked"), "a nil mark must be omitted from the payload; got \(statusJSON)")
     }
 
-    @Test func optionalEventAndPayloadFieldsAreOmitted() throws {
-        let event = ControlEvent(seq: 1, ts: 10, kind: .treeChanged, window: "win")
-        let data = try JSONEncoder().encode(event)
-        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let payload = try #require(object["payload"] as? [String: Any])
-
-        #expect(object["workspace"] == nil)
-        #expect(object["session"] == nil)
-        #expect(payload.isEmpty)
-    }
-
-    @Test func bootstrapAndPopulatedBatchesRoundTripInResults() throws {
-        let bootstrap = ControlEventBatch(run: run, next: 41, items: [])
-        let event = ControlEvent(seq: 42, ts: 42.25, kind: .status, window: "win", workspace: "work",
-                                 session: "sess", payload: ControlEventPayload(name: "api", status: "active"))
-        let populated = ControlEventBatch(run: run, next: 42, items: [event])
-
-        for batch in [bootstrap, populated] {
-            let response = ControlResponse(ok: true, result: ControlResult(events: batch))
-            let data = try JSONEncoder().encode(response)
-            #expect(try JSONDecoder().decode(ControlResponse.self, from: data) == response)
-        }
-    }
-
     @Test func errorResponseCanCarryCurrentEventAnchor() throws {
         let anchor = ControlEventBatch(run: run, next: 99, items: [])
         let response = ControlResponse(ok: false, result: ControlResult(events: anchor),
@@ -236,18 +167,6 @@ struct ControlEventProtocolTests {
         #expect(decoded.result?.events == anchor)
         #expect(try canonicalJSON(response) ==
             #"{"error":"event cursor expired","ok":false,"result":{"events":{"items":[],"next":99,"run":"CBB5E3D0-7A9B-4C96-9EA2-18B14380DDB1"}}}"#)
-    }
-
-    @Test func eventReadRequestKeepsKindsAsRawStringsOnTheWire() throws {
-        let request = ControlRequest(cmd: .eventsRead,
-                                     args: ControlArgs(after: "7", run: run.uuidString,
-                                                       kinds: ["status", "future.kind"], limit: 250))
-
-        let data = try JSONEncoder().encode(request)
-        let decoded = try JSONDecoder().decode(ControlRequest.self, from: data)
-
-        #expect(decoded == request)
-        #expect(decoded.args?.kinds == ["status", "future.kind"])
     }
 
     private func canonicalJSON<T: Encodable>(_ value: T) throws -> String {

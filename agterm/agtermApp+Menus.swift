@@ -54,6 +54,25 @@ extension agtermApp {
         return "\(item.title) - \(subtitle)"
     }
 
+    /// snoozedMenu is Navigate ▸ Snoozed (N): every open window's snoozed sessions, soonest return first, each with
+    /// its actions; disabled as "Snoozed" when none is.
+    @ViewBuilder private func snoozedMenu(modalActive: Bool) -> some View {
+        let entries = library.snoozedAcrossWindows
+        Menu(entries.isEmpty ? "Snoozed" : "Snoozed (\(entries.count))") {
+            ForEach(entries) { entry in
+                let row = SnoozedRow(entry)
+                Menu {
+                    SnoozedActionsMenu(row: row, actions: actions)
+                } label: {
+                    Text(library.attentionLabel(entry))
+                    Text(actions.snoozedDetail(entry))
+                }
+                .disabled(!actions.canActOnSnoozed(row))
+            }
+        }
+        .disabled(entries.isEmpty || modalActive)
+    }
+
     /// localRecentMenu lists this Mac's closed sessions and workspaces, and the closed rows attached from other hosts.
     @ViewBuilder private var localRecentMenu: some View {
         let recentSessions = library.recentClosedItems.filter { $0.kind == .session }
@@ -268,6 +287,16 @@ extension agtermApp {
                 Button("Clear Status") { actions.clearActiveSessionStatus() }
                     .keyboardShortcut(shortcut(for: .clearStatus))
                     .disabled(!PaletteCommand.clearStatus.isEnabled(in: context))
+                Menu("Snooze") {
+                    ForEach(PaletteCommand.allCases.filter { $0.snoozePreset != nil }, id: \.self) { command in
+                        Button(SessionSnooze.presetTitle(command.snoozePreset ?? "")) {
+                            actions.snoozeActiveSession(preset: command.snoozePreset ?? "")
+                        }
+                        .keyboardShortcut(command.builtinAction.flatMap(shortcut(for:)))
+                        .disabled(!command.isEnabled(in: context))
+                    }
+                }
+                .disabled(!PaletteCommand.snooze1h.isEnabled(in: context))
                 Divider()
                 // open keymap.conf in $EDITOR in a 95% overlay over the active session; reloads when the
                 // editor exits. keyless, like Reload Keymap.
@@ -335,9 +364,9 @@ extension agtermApp {
                 .disabled(!PaletteCommand.toggleWorkspaceCollapse.isEnabled(in: context))
                 // flip the sidebar between the workspace tree and the flagged working-set view. one
                 // 2-state item, keyless by default (rebindable via toggle_flagged_view); control sidebar.mode.
-                // Disabled with nothing to show (tree mode + no flags), live in flagged mode so it can
+                // disabled with nothing to show (tree mode + no flags), live in flagged mode and a projection so it can
                 // always switch back to the tree.
-                let flaggedMode = library.activeStore?.sidebarMode == .flagged
+                let flaggedMode = library.activeStore.map { !$0.showsOrdinaryTree } == true
                 Button { actions.toggleFlaggedView() } label: {
                     Label(flaggedMode ? "Show All Sessions" : "Show Flagged Sessions", systemImage: "flag")
                 }
@@ -417,6 +446,11 @@ extension agtermApp {
                 }
                 .keyboardShortcut(shortcut(for: .toggleOverlay))
                 .disabled(!PaletteCommand.toggleOverlay.isEnabled(in: context))
+                // a disabled item keeps no chord, or DisabledMenuChord would take ⌘R from the terminal
+                let pageReloadable = PaletteCommand.reloadPage.isEnabled(in: context)
+                Button { actions.reloadPage() } label: { Label("Reload Page", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut(pageReloadable && actions.pageReloadChordAllowed ? shortcut(for: .reloadPage) : nil)
+                    .disabled(!pageReloadable)
                 // search the focused terminal's scrollback. data-driven shortcut (⌘F default), no hardcoded
                 // literal; the bar's open/close toggle lives in onSearchStart.
                 Button { actions.toggleSearch() } label: { Label("Find…", systemImage: "magnifyingglass") }
@@ -456,6 +490,10 @@ extension agtermApp {
                 Button { actions.toggleAttentionPalette() } label: { Label("Go to Attention…", systemImage: "bell") }
                     .keyboardShortcut(shortcut(for: .showAttention))
                     .disabled(!PaletteCommand.showAttention.isEnabled(in: context))
+                Button { actions.toggleSnoozedPalette() } label: { Label("Go to Snoozed…", systemImage: "moon.zzz") }
+                    .keyboardShortcut(shortcut(for: .goToSnoozed))
+                    .disabled(!PaletteCommand.goToSnoozed.isEnabled(in: context))
+                snoozedMenu(modalActive: modalActive)
                 Button { actions.toggleDashboard() } label: { Label("Dashboard", systemImage: "rectangle.split.2x2") }
                     .keyboardShortcut(shortcut(for: .dashboard))
                     // the predicate spares this one the dashboard's own term: its shortcut stays the open grid's
@@ -486,6 +524,12 @@ extension agtermApp {
                 Button { actions.selectLastSession() } label: { Label("Last Session", systemImage: "arrow.down.to.line") }
                     .keyboardShortcut(shortcut(for: .lastSession))
                     .disabled(!PaletteCommand.lastSession.isEnabled(in: context))
+                Button { actions.selectSessionBack() } label: { Label("Back", systemImage: "chevron.left") }
+                    .keyboardShortcut(shortcut(for: .sessionBack))
+                    .disabled(!PaletteCommand.sessionBack.isEnabled(in: context))
+                Button { actions.selectSessionForward() } label: { Label("Forward", systemImage: "chevron.right") }
+                    .keyboardShortcut(shortcut(for: .sessionForward))
+                    .disabled(!PaletteCommand.sessionForward.isEnabled(in: context))
                 // step between WORKSPACES, landing on each one's first session. keyless, rebindable via
                 // previous_workspace/next_workspace; control workspace.go. ordinary tree only, narrower than
                 // the expansion items in View: `AppStore.canStepWorkspaces` owns why.

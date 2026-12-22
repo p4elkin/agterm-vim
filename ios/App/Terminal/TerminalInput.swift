@@ -9,10 +9,13 @@ import Observation
 final class TerminalInput {
     /// send is nil while input is closed; nothing typed then is kept for later.
     @ObservationIgnored var send: ((Data) -> Void)?
-    /// ctrlLatched makes the next typed letter a control chord; the key row's ctrl shows and sets this one value.
-    var ctrlLatched = false
-    /// refused is told when a paste is not sent, so the view can say why.
-    @ObservationIgnored var refused: () -> Void = {}
+    /// gesture carries a drag the program takes; open and closed with `send`, but never counted as typing.
+    @ObservationIgnored var gesture: ((Data) -> Void)?
+    /// ctrlLatched is consumed even by a paste or text that cannot form a chord; the key row's ctrl shows and sets it.
+    var ctrlLatched = false {
+        didSet { if ctrlLatched != oldValue { latchChanged() } }
+    }
+    @ObservationIgnored var latchChanged: () -> Void = {}
     @ObservationIgnored private let terminal: () -> VTerminal?
 
     init(terminal: @escaping () -> VTerminal?) {
@@ -21,27 +24,42 @@ final class TerminalInput {
 
     /// insert sends keyboard text, splitting each line break off as its own Return.
     func insert(_ text: String) {
-        if ctrlLatched, text.count == 1, let letter = text.first, letter.isLetter {
-            ctrlLatched = false
-            key(.ctrl(letter))
-            return
+        if ctrlLatched, text.count == 1, let typed = text.first {
+            if typed.isNewline { return key(.enter) }
+            if let ascii = typed.asciiValue, (0x20..<0x7f).contains(ascii) { return key(.ctrl(typed)) }
         }
+        ctrlLatched = false
         for write in Self.writes(text, enter: encoded(.enter)) { send?(write) }
     }
 
     func key(_ key: PaneKey) {
-        let bytes = encoded(key)
+        let bytes = terminal()?.encode(key, ctrl: ctrlLatched) ?? Data()
+        ctrlLatched = false
         guard !bytes.isEmpty else { return }
         send?(bytes)
     }
 
-    func paste(_ text: String) {
-        guard let send, let terminal = terminal() else { return }
-        guard let bytes = terminal.paste(text) else {
-            refused()
-            return
-        }
+    /// paste writes `text` as one paste and answers whether it went out.
+    @discardableResult
+    func paste(_ text: String) -> PasteOutcome {
+        ctrlLatched = false
+        guard let send, let terminal = terminal() else { return .closed }
+        guard let bytes = terminal.paste(text) else { return .refused }
         if !bytes.isEmpty { send(bytes) }
+        return .sent
+    }
+
+    /// scrollRoute is where a drag goes now; closed input leaves every drag to the local viewport.
+    var scrollRoute: ScrollRoute {
+        gesture == nil ? .local : terminal()?.scrollRoute ?? .local
+    }
+
+    /// scroll sends a drag of `delta` rows to the program when its modes take it, and answers whether they did; false
+    /// leaves the drag to the local viewport, as does closed input.
+    func scroll(_ delta: Int, at cell: TerminalSelection.Point) -> Bool {
+        guard let gesture, let bytes = terminal()?.scrollInput(delta, at: cell) else { return false }
+        if !bytes.isEmpty { gesture(bytes) }
+        return true
     }
 
     private func encoded(_ key: PaneKey) -> Data {
@@ -64,4 +82,12 @@ final class TerminalInput {
         if !run.isEmpty { writes.append(Data(run.utf8)) }
         return writes
     }
+}
+
+enum PasteOutcome {
+    case sent
+    case closed
+    case refused
+
+    static let refusal = "The text has line breaks, and the program here did not ask for a paste, so each line would run as typed."
 }

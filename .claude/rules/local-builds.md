@@ -40,6 +40,11 @@ paths:
   Eugene.
   An entry without `relatedCoalitionPIDs` right after a run can be transient; check again after a minute
   before acting, and report it to Eugene if it persists.
+  If a stopped Debug instance this session started still shows `exited-with-subordinates` with no live process,
+  check its `loadedJobs` for `com.umputun.agterm.debug.session-host.*`.
+  If `launchctl list` shows no PID for that exact label, run `launchctl remove <label>`.
+  A live PID there is the instance's sessions, which outlive the app by design; once the instance is done,
+  `launchctl remove <label>` stops that host too.
 - Debug Swift code lives in `agterm.debug.dylib`; inspect it or object files, not the stub executable.
 - For throwaway launch-time probes, append to a temp file. `NSLog` from `open -n` is unreliable; production
   logging uses `os.Logger`.
@@ -55,6 +60,11 @@ paths:
 - `make deploy` copies Release to `/Applications`, whose app, PATH CLI, and installed hooks shadow Debug.
   Test fresh CLI/hooks with the Debug binary or redeploy and reinstall them. Debug uses
   `com.umputun.agterm.debug`, distinct from Release.
+- `make deploy` signs with the keychain's Developer ID through `scripts/sign.sh`, as `release.sh` does, and installs
+  ad-hoc without one. The Accessibility and Screen Recording grants a released build earned require that team
+  signature, so an ad-hoc deploy fails them with `Failed to match existing code requirement` though the toggles
+  show on. tccd checks the bundle on disk, so a signed redeploy satisfies them at once, with no relaunch.
+  A signed deploy needs Apple's timestamp server; unreachable, signing fails before the installed app is touched.
 - A Debug build launched with `AGTERM_STATE_DIR` unset or empty adopts
   `~/Library/Application Support/agterm-debug` (`DebugStateDirectory`), exporting it so its shells and
   their `agtermctl` resolve the same socket. A non-empty value always wins, the live directory included.
@@ -84,8 +94,40 @@ paths:
   and `-allowProvisioningUpdates`, export with method `release-testing`, `-allowProvisioningUpdates` and
   `-allowProvisioningDeviceRegistration`, then `xcrun devicectl device install app`.
   It covers push alerts too: the relay enrolls ad-hoc builds (category 5, `push-relay/src/index.js`).
+  Pass `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` on the archive so `devicectl device info apps` shows
+  which build the phone runs.
+  When the command-line export fails with `No Accounts` (DVTDeveloperAccountManager logs `missing Xcode-Username`)
+  while Xcode ▸ Settings ▸ Accounts shows the team, `open -a Xcode <archive>` and Eugene exports it from
+  Organizer ▸ Distribute App ▸ Release Testing; install that .ipa.
+  The archive's own .app is development-signed (`aps-environment` development), which the push relay rejects.
   An "Unable to Verify App" that a retry does not clear was once a stuck Secure Enclave attestation,
   fixed by restarting the phone.
+  The export fails while the Mac screen is locked; wait for the unlock, which
+  `ioreg -n Root -d1 -a | plutil -extract IOConsoleUsers.0.CGSSessionScreenIsLocked raw -` reports as anything but `true`.
+  To check push on the installed build, ask Eugene a real AskUserQuestion at once while he locks the phone; the alert
+  reaching the lock screen is the pass.
+- A TestFlight archive is built from the release tag's commit after `scripts/setup-ios.sh` and `xcodegen generate` in
+  `ios/`, with `ios/Package.resolved` swapped into `agtermCore/Package.resolved` and restored after, as
+  `scripts/test-ios.sh` does. Archive Release for `generic/platform=iOS` with `-onlyUsePackageVersionsFromResolvedFile`,
+  `-allowProvisioningUpdates`, the ad-hoc signing overrides above, `MARKETING_VERSION` set to the release and a
+  date-based `CURRENT_PROJECT_VERSION` (`202612151`).
+  Upload only after `release.sh --publish`: a phone on the new build can rewrite its key line on an older host, which
+  then cannot list or remove it, so hosts must be able to update first.
+- Claude does every App Store Connect step through `agent-browser --session asc --headed`, never Safari: adding
+  testers, and after an upload adding the build to the `Beta testers` group, filling What to Test from the release's
+  iPhone changelog entries and submitting it for review.
+  Eugene signs in there once, and the login lives only in that running browser, so never `close` that session.
+  After an agent-browser update, the next call restarts its daemon (`Daemon version mismatch detected, restarting...`)
+  and drops the login.
+  Computer use cannot do it: it grants browsers view-only access.
+- A TestFlight upload (`-exportArchive` with method `app-store-connect`, destination `upload`) runs with
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`: Homebrew's `rsync` earlier in PATH fails the export with `Copy failed`.
+  `Failed to Use Accounts` with Xcode ▸ Settings ▸ Accounts signed in means the command line sees no account
+  (`DVTDeveloperAccountManagerAppleIDLists` empty): `open -a Xcode <archive>` and Eugene uploads from
+  Organizer ▸ Distribute App ▸ App Store Connect.
+  An export with `testFlightInternalTestingOnly` true yields an `INTERNAL_ONLY` build that App Store Connect never lets
+  into an external group; an external-tester build exports with it false, and invites go out only after Test
+  Information is filled and the build passes Beta App Review.
 - The phone pairs with a Debug instance through a private sshd: a `/tmp` fixture with its own host key and
   `AuthorizedKeysFile`, `SetEnv AGTERM_STATE_DIR=<state> AGTERM_SSH_FIXTURE=<fixture>`, listening on loopback
   and the LAN address on port 2422 (Docker holds 2222).
@@ -99,5 +141,11 @@ paths:
 - `AGTERM_SSH_FIXTURE` exists only in Debug builds, and the `agtermctl` on PATH is Release.
   Run `phone pair --address <LAN IP> --port 2422` with the Debug bundle's `agtermctl` by full path and both
   variables; the Release one ignores the fixture and edits the real keys file.
+- The phone's commands run the PATH `agtermctl`, and `~/.zshenv` puts Homebrew's Release one first, so a command
+  newer than it answers "too old". Give the fixture a `ForceCommand` script that prepends the Debug bundle's
+  `Contents/MacOS` and runs `"$SSH_ORIGINAL_COMMAND"` with `/bin/sh -c`; a running phone link keeps the old config
+  until the app reconnects.
+  `phone pair` refuses an sshd with `ForceCommand`: pair against a copy of the config without it, then restart sshd
+  with the full config.
 - Before creating the sessions the phone should open, run the Debug `agtermctl restore mode live --socket
   <state>/agterm.sock` and relaunch: a Mac host must be in Live mode, and a pane joins zmx only when it is created.

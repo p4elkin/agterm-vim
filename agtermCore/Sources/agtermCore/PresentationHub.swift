@@ -42,8 +42,8 @@ public final class PresentationHub {
         var revision = 0
         // the first ping still unanswered; a late heartbeat sends a ping before it can call the viewer stale
         var pingedAt: Date?
-        /// Deltas published while the snapshot is being taken, held so they land after it.
-        var held: [PresentationFrame.Body]? = []
+        /// held is the deltas published while the snapshot is being taken, so they land after it, each with its status stamp.
+        var held: [(body: PresentationFrame.Body, statusSince: Double?)]? = []
         /// mail is the counts this viewer last accepted, from its snapshot or a mail frame.
         var mail: PresentationMail?
         /// companions is the membership this viewer last accepted, from its snapshot or a companions frame.
@@ -54,6 +54,8 @@ public final class PresentationHub {
         /// views are the origin panes this viewer last reported showing, received at viewsAt.
         var views: Set<UUID> = []
         var viewsAt: Date?
+        /// inUse is the Mac in use as this viewer last reported it, received at viewsAt.
+        var inUse = false
         let device: PresentationDevice?
         /// leadDevices are the devices this viewer last accepted, from its snapshot or a lead.device frame.
         var leadDevices = PresentationLeadDevices()
@@ -69,19 +71,23 @@ public final class PresentationHub {
 
         @MainActor func decodable(_ body: PresentationFrame.Body) -> PresentationFrame.Body {
             let accepted = PresentationHub.acceptedShapes(kinds)
-            guard accepted.count < StatusShape.allCases.count else { return body }
+            let restored = kinds.contains(PresentationHub.statusRestoredKind)
+            guard accepted.count < StatusShape.allCases.count || !restored else { return body }
             switch body {
             case .status(let status):
-                return .status(status.map { Self.withShape(in: accepted, $0) })
+                return .status(status.flatMap { Self.decodable($0, shapes: accepted, restored: restored) })
             case .snapshot(var snapshot):
-                snapshot.status = snapshot.status.map { Self.withShape(in: accepted, $0) }
+                snapshot.status = snapshot.status.flatMap { Self.decodable($0, shapes: accepted, restored: restored) }
                 return .snapshot(snapshot)
             default:
                 return body
             }
         }
 
-        private static func withShape(in accepted: Set<StatusShape>, _ status: PresentationStatus) -> PresentationStatus {
+        // a viewer that cannot tell a restored completion would announce it as new, running its hooks again
+        private static func decodable(_ status: PresentationStatus, shapes accepted: Set<StatusShape>,
+                                      restored: Bool) -> PresentationStatus? {
+            if status.restored == true, !restored { return nil }
             guard let shape = status.shape, !accepted.contains(shape) else { return status }
             var status = status
             status.shape = nil
@@ -96,22 +102,30 @@ public final class PresentationHub {
                                         statusCheckmarkKind, linkClickKind, linkSnapshotKind, pendingSnapshotKind, jobTokenKind, pageForwardKind,
                                         pageTextKind, pageFilesKind, pageExpandKind, pageAcceptKind, statusClearKind, restartRespawnKind, presenterVacantKind,
                                         leadReportKind, offerIdentityKind, endedKind, companionsKind, progressKind,
-                                        jobProgressKind, leadDeviceKind, viewReportKind, heldQuestionKind]
+                                        jobProgressKind, leadDeviceKind, viewReportKind, heldQuestionKind, nameKind, pickSearchKind,
+                                        statusRestoredKind]
                                         + pageKinds + pickKinds
     /// forwardKinds names the kind a presenter lists to take a forwarded command an older presenter's closed `Command`
     /// cannot decode, which would drop its whole link. It starts with `session.overlay.send`; `session.overlay.draft`
     /// predates it and is forwarded on `forward` alone.
     public static let forwardKinds: [Command: String] = [.sessionOverlaySend: "forward.session.overlay.send"]
+    /// nameKind is the capability of taking the session's manual name and of sending `rename`, answered by
+    /// `rename.result`.
+    public static let nameKind = "name"
     /// progressKind is a viewer's capability of taking `session.progress` writes to the session's panes.
     public static let progressKind = "progress"
     /// jobProgressKind is a presenter's capability of taking `session.progress` writes to an overlay job it shows.
     public static let jobProgressKind = "job.progress"
     /// hostKinds are what this origin agrees with a viewer: the desktop's kinds and those only a phone lists.
-    static let hostKinds = supportedKinds + [asksOnlyKind]
+    static let hostKinds = supportedKinds + [asksOnlyKind, appearanceKind]
     /// phoneKinds are what a phone lists in its hello.
     public static let phoneKinds = ["status", statusClearKind, "context", "layout", askFormKind, askOtherKind, pendingSnapshotKind,
-                                    leadReportKind, offerIdentityKind, endedKind, asksOnlyKind]
-    /// asksOnlyKind is a viewer's word that it takes asks and no other work, so no overlay, page or pick goes to it.
+                                    leadReportKind, offerIdentityKind, endedKind, asksOnlyKind, pageContentKind, pageDocumentKind,
+                                    pagePdfKind, pageLinksKind, pageTextKind, pageFilesKind, pageExpandKind, pageForwardKind,
+                                    pageAcceptKind, appearanceKind, statusRestoredKind] + pageKinds
+    /// appearanceKind is a phone's capability of drawing the origin's terminal look; a Mac viewer keeps its own.
+    public static let appearanceKind = "appearance"
+    /// asksOnlyKind is a viewer's word that no overlay or pick goes to it; it still takes the pages its kinds show.
     public static let asksOnlyKind = "asks.only"
     /// companionsKind is a viewer's capability of following the session's companion membership.
     public static let companionsKind = "companions"
@@ -124,13 +138,16 @@ public final class PresentationHub {
                                    "page.state"]
     /// pickKinds are the presentation kinds a presenter must speak to be handed a session-bound pick.
     public static let pickKinds = ["pick.request", "pick.resolve", "pick.rejected", "pick.dismiss"]
+    /// pickSearchKind advertises matching pick items' hidden `search` text; an older presenter drops the field and
+    /// would offer a different row for the same query.
+    public static let pickSearchKind = "pick.search"
     /// restartRespawnKind is an origin's capability of publishing a restarted pane's respawn, which carries every viewer's
     /// attach across the restart.
     public static let restartRespawnKind = "restart.respawn"
     /// leadReportKind is a viewer's capability of reporting the panes it leads, so new work for them is routed to it.
     public static let leadReportKind = "lead.report"
     /// viewReportKind is a viewer's capability of reporting the panes it shows on a Mac in use, which silences phone
-    /// alerts for them.
+    /// alerts for them, and whether that Mac is in use, which silences them all.
     public static let viewReportKind = "view.report"
     /// heldQuestionKind is a viewer's capability of taking the panes whose question waits on the phone list, so its first
     /// key in one hands the question back instead of reaching the agent.
@@ -184,6 +201,9 @@ public final class PresentationHub {
     public static let statusShapesKind = "status.shapes"
     /// statusCheckmarkKind advertises `StatusShape.checkmark`, added after `status.shapes` shipped.
     public static let statusCheckmarkKind = "status.checkmark"
+    /// statusRestoredKind advertises a viewer that shows `PresentationStatus.restored` without a status event; one without
+    /// it is sent idle in its place.
+    public static let statusRestoredKind = "status.restored"
 
     /// acceptedShapes is the shape set a viewer advertising `kinds` decodes; a shape outside it is cleared, and
     /// that viewer draws its own Settings shape instead.
@@ -207,6 +227,7 @@ public final class PresentationHub {
     private var lastOffer = 0
     private var layouts: [UUID: PresentationLayout] = [:]
     private var heldPanes: [UUID: Set<UUID>] = [:]
+    private var appearance: PresentationAppearance?
     private var grant = PresenterGrant()
 
     /// Called before replacing or releasing an existing holder.
@@ -237,10 +258,6 @@ public final class PresentationHub {
     /// Called with the viewer's token when any subscribed viewer marks its session seen.
     public var onSeen: (@MainActor (UUID, Int) -> Void)?
 
-    /// Called when any subscribed viewer renames its session; nil asks to clear the name. The handler
-    /// publishes `name` back even when nothing changed, which is the sender's confirmation.
-    public var onRename: (@MainActor (UUID, String?) -> Void)?
-
     public init(staleTimeout: TimeInterval, now: @escaping () -> Date = Date.init) {
         self.staleTimeout = staleTimeout
         self.now = now
@@ -270,10 +287,13 @@ public final class PresentationHub {
         let devices = leadDevices(of: session)
         if !devices.isEmpty, subscriber.kinds.contains(Self.leadDeviceKind) { state.leadDevices = PresentationLeadDevices(devices) }
         if let panes = heldPanes[session], subscriber.kinds.contains(Self.heldQuestionKind) { state.heldPanes = PresentationHeldPanes(panes) }
+        if !subscriber.kinds.contains(Self.nameKind) { state.name = nil }
+        state.appearance = subscriber.kinds.contains(Self.appearanceKind) ? appearance : nil
         // presenter is offered only to a viewer that asked for it, so a slice-1 viewer stays a mirror
         let answer = PresentationHello(version: version, kinds: kinds, mode: hello.mode)
-        for body in [.hello(answer), .snapshot(state)] + held where takes(body, subscriber) {
-            guard send(body, to: id) else { break }
+        let opening: [(body: PresentationFrame.Body, statusSince: Double?)] = [(.hello(answer), nil), (.snapshot(state), nil)]
+        for (body, statusSince) in opening + held where takes(body, subscriber) {
+            guard send(body, to: id, statusSince: statusSince) else { break }
         }
         return id
     }
@@ -369,7 +389,7 @@ public final class PresentationHub {
     public func publishMail(_ mail: PresentationMail, session: UUID) {
         for (id, subscriber) in subscribers where subscriber.session == session {
             if subscriber.held != nil {
-                subscriber.held?.append(.mail(mail))
+                subscriber.held?.append((.mail(mail), nil))
                 continue
             }
             if subscriber.mail != mail { send(.mail(mail), to: id) }
@@ -381,7 +401,7 @@ public final class PresentationHub {
     public func publishCompanions(_ companions: PresentationCompanions, session: UUID) {
         for (id, subscriber) in subscribers where subscriber.session == session {
             if subscriber.held != nil {
-                subscriber.held?.append(.companions(companions))
+                subscriber.held?.append((.companions(companions), nil))
                 continue
             }
             if takes(.companions(companions), subscriber) { send(.companions(companions), to: id) }
@@ -394,6 +414,8 @@ public final class PresentationHub {
         case .companions(let companions): subscriber.kinds.contains(Self.companionsKind) && subscriber.companions != companions
         case .progress: subscriber.kinds.contains(Self.progressKind)
         case .heldPanes: subscriber.kinds.contains(Self.heldQuestionKind)
+        case .name: subscriber.kinds.contains(Self.nameKind)
+        case .appearance: subscriber.kinds.contains(Self.appearanceKind)
         default: true
         }
     }
@@ -432,13 +454,21 @@ public final class PresentationHub {
         }
     }
 
-    public func publish(_ body: PresentationFrame.Body, session: UUID) {
+    /// publishAppearance replaces the origin's terminal look and sends a change to every viewer listing the kind.
+    public func publishAppearance(_ value: PresentationAppearance) {
+        guard value != appearance else { return }
+        appearance = value
+        for session in subscribedSessions { publish(.appearance(value), session: session) }
+    }
+
+    /// publish sends `body` to every viewer of `session`; `statusSince` rides beside a status body.
+    public func publish(_ body: PresentationFrame.Body, session: UUID, statusSince: Double? = nil) {
         for (id, subscriber) in subscribers where subscriber.session == session {
             if subscriber.held != nil {
-                subscriber.held?.append(body)
+                subscriber.held?.append((body, statusSince))
                 continue
             }
-            if takes(body, subscriber) { send(body, to: id) }
+            if takes(body, subscriber) { send(body, to: id, statusSince: statusSince) }
         }
     }
 
@@ -448,7 +478,6 @@ public final class PresentationHub {
         switch frame.body {
         case .ack: subscriber.pingedAt = nil
         case .seen: onSeen?(subscriber.session, id.generation)
-        case .rename(let name): onRename?(subscriber.session, name)
         case .ping: send(.ack, to: id)
         case .presenterAcquire:
             let previous = grant.holder(of: subscriber.session)
@@ -478,6 +507,7 @@ public final class PresentationHub {
         case .viewReport(let report):
             guard subscriber.kinds.contains(Self.viewReportKind) else { return }
             subscriber.views = Set(report.panes)
+            subscriber.inUse = subscriber.device == nil && report.inUse == true
             subscriber.viewsAt = now()
         case .handBack(let ref):
             guard subscriber.kinds.contains(Self.heldQuestionKind), heldPanes[subscriber.session]?.contains(ref.pane) == true else { return }
@@ -494,6 +524,13 @@ public final class PresentationHub {
             onPresenterFrame?(subscriber.session, id.generation, frame.body)
         case .linkClick, .statusClear, .statusSeen:
             guard grant.holder(of: subscriber.session) == id || !subscriber.leads.isEmpty else { return }
+            onPresenterFrame?(subscriber.session, id.generation, frame.body)
+        case .rename(let rename):
+            guard subscriber.kinds.contains(Self.nameKind) else { return }
+            guard grant.holder(of: subscriber.session) == id || !subscriber.leads.isEmpty else {
+                send(.renameResult(PresentationRenameResult(id: rename.id, error: RenameError.notPresenter)), to: id)
+                return
+            }
             onPresenterFrame?(subscriber.session, id.generation, frame.body)
         default: break
         }
@@ -561,6 +598,13 @@ public final class PresentationHub {
         subscribers[SubscriberID(generation: owner)]?.kinds.contains(kind) == true
     }
 
+    func supports(pick: PendingPick, owner: Int) -> Bool {
+        supports("pick.request", owner: owner) && (!pick.usesSearch || supports(Self.pickSearchKind, owner: owner))
+    }
+
+    /// device is the device viewer `owner` named in its hello, nil for a Mac or a viewer no longer connected.
+    func device(owner: Int) -> PresentationDevice? { subscribers[SubscriberID(generation: owner)]?.device }
+
     /// isConnected is whether the stream of viewer `owner` is still up, so work it owns can still be answered.
     public func isConnected(owner: Int) -> Bool { subscribers[SubscriberID(generation: owner)] != nil }
 
@@ -573,6 +617,15 @@ public final class PresentationHub {
         let current = now()
         return subscribers.values.contains {
             guard $0.session == session, $0.views.contains(pane), let at = $0.viewsAt else { return false }
+            return current.timeIntervalSince(at) < Self.viewLife
+        }
+    }
+
+    /// viewerInUse is whether a Mac viewing any session reported itself in use within `viewLife`.
+    public func viewerInUse() -> Bool {
+        let current = now()
+        return subscribers.values.contains {
+            guard $0.inUse, let at = $0.viewsAt else { return false }
             return current.timeIntervalSince(at) < Self.viewLife
         }
     }
@@ -599,9 +652,10 @@ public final class PresentationHub {
     }
 
     @discardableResult
-    private func send(_ body: PresentationFrame.Body, to id: SubscriberID) -> Bool {
+    private func send(_ body: PresentationFrame.Body, to id: SubscriberID, statusSince: Double? = nil) -> Bool {
         guard let subscriber = subscribers[id] else { return false }
-        let frame = PresentationFrame(gen: subscriber.generation, rev: subscriber.revision, body: subscriber.decodable(body))
+        let frame = PresentationFrame(gen: subscriber.generation, rev: subscriber.revision, body: subscriber.decodable(body),
+                                      statusSince: statusSince)
         guard subscriber.sink.offer(frame) else {
             drop(id, reason: .stalled)
             return false

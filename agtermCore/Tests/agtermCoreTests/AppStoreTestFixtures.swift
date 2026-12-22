@@ -2,6 +2,12 @@ import Foundation
 import Testing
 @testable import agtermCore
 
+extension DaemonProbe {
+    static func running(_ pid: Int32, started: Int64 = 1) -> DaemonProbe {
+        .running(leader: DaemonShell(pid: pid, started: started))
+    }
+}
+
 /// A store backed by a throwaway temp directory so mutation-time saves never
 /// touch the real Application Support path. PersistenceStore creates the
 /// directory lazily on first write.
@@ -115,8 +121,9 @@ final class SpySurface: PaneRoleMutableSurface {
 let attachedEndpoint = ControlZmxEndpoint(executable: "/bin/zmx", socketDirectory: "/tmp/zmx")
 
 @MainActor func addAttachedRow(to store: AppStore, workspace: UUID, host: String = "box", origin: String = "o1",
-                               page: Bool = false, split: Bool = false, catalogOwned: Bool = false) throws -> Session {
-    let row = try #require(store.addSession(toWorkspace: workspace, cwd: "/a", remoteHost: host, remoteSessionID: origin,
+                               page: Bool = false, split: Bool = false, catalogOwned: Bool = false, version: Int? = 1,
+                               cwd: String = "/a") throws -> Session {
+    let row = try #require(store.addSession(toWorkspace: workspace, cwd: cwd, remoteHost: host, remoteSessionID: origin,
                                             content: page ? .page : .terminal))
     var daemons: [UUID: String] = page ? [:] : [row.paneIdentity: ZmxSupport.daemonName(for: UUID())]
     if split {
@@ -125,7 +132,7 @@ let attachedEndpoint = ControlZmxEndpoint(executable: "/bin/zmx", socketDirector
         row.splitPaneIdentity = splitPane
         daemons[splitPane] = ZmxSupport.daemonName(for: UUID())
     }
-    store.bindRemote(RemoteBinding(remoteSessionID: origin, daemonsByLocalPane: daemons, presentationVersion: 1,
+    store.bindRemote(RemoteBinding(remoteSessionID: origin, daemonsByLocalPane: daemons, presentationVersion: version,
                                    origin: RemoteBinding.Origin(host: host, endpoint: attachedEndpoint, sessionName: origin),
                                    catalogOwned: catalogOwned),
                      forSession: row.id)

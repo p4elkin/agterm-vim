@@ -133,14 +133,15 @@ final class ControlServerRemoteSleepTests: XCTestCase {
     func testADashboardReconcileWakesAnAsleepMember() throws {
         let first = try remoteRow()
         let second = try remoteRow()
+        let actions = AppActions(library: library)
         let content = WindowContentView(
             windowID: windowID, store: store, library: library,
             makeSurface: { _ in GhosttySurfaceView(workingDirectory: NSTemporaryDirectory()) },
             makeSplitSurface: { _ in GhosttySurfaceView(workingDirectory: NSTemporaryDirectory()) },
             makeOverlaySurface: { _, _ in GhosttySurfaceView(workingDirectory: NSTemporaryDirectory()) },
             makeScratchSurface: { _ in GhosttySurfaceView(workingDirectory: NSTemporaryDirectory()) },
-            captureOnExit: nil, actions: AppActions(library: library), palette: PaletteController(),
-            sessionSwitcher: SessionSwitcher(library: library, canSwitch: { false }),
+            captureOnExit: nil, actions: actions, palette: PaletteController(),
+            sessionSwitcher: SessionSwitcher(actions: actions),
             toolbarMode: .normal, chromeText: .white, attentionButtonEnabled: false, hiddenInterfaceElements: [])
         content.dashboard.open(members: [DashboardMember(session: first.id, surface: .primary),
                                          DashboardMember(session: second.id, surface: .primary)])
@@ -400,12 +401,13 @@ final class ControlServerRemoteSleepTests: XCTestCase {
             if session.id == row.id { made.append((pane, view)) }
             return view
         }
+        let actions = AppActions(library: library)
         let content = WindowContentView(
             windowID: windowID, store: store, library: library,
             makeSurface: { stub("left", $0) }, makeSplitSurface: { stub("right", $0) },
             makeOverlaySurface: { session, _ in stub("overlay", session) }, makeScratchSurface: { stub("scratch", $0) },
-            captureOnExit: nil, actions: AppActions(library: library), palette: PaletteController(),
-            sessionSwitcher: SessionSwitcher(library: library, canSwitch: { false }),
+            captureOnExit: nil, actions: actions, palette: PaletteController(),
+            sessionSwitcher: SessionSwitcher(actions: actions),
             toolbarMode: .normal, chromeText: .white, attentionButtonEnabled: false, hiddenInterfaceElements: [])
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: .borderless,
                               backing: .buffered, defer: false)

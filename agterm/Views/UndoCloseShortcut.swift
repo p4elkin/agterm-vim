@@ -22,9 +22,9 @@ final class UndoCloseShortcut {
 
     func handleKeyDown(_ event: NSEvent) -> Bool {
         if RebasedHost.shared.isIDEKeyWindow { return false }
-        guard actions.store?.pendingCloseSummary != nil else { return false }
         guard !Self.yieldsChord(to: NSApp.keyWindow?.firstResponder) else { return false }
         guard let chord = chord(from: event), matchesUndoCloseChord(chord) else { return false }
+        guard PaletteCommand.undoClose.isEnabled(in: actions.paletteContext) else { return false }
         actions.undoClose()
         return true
     }

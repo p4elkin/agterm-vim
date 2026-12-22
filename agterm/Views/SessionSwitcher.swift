@@ -29,9 +29,10 @@ final class SessionSwitcher {
     /// recent-sessions popover so the two list the same sessions.
     static let maxCandidates = 10
 
-    init(library: WindowLibrary, canSwitch: @escaping () -> Bool) {
-        self.library = library
-        self.canSwitch = canSwitch
+    init(actions: AppActions) {
+        self.library = actions.library
+        self.canSwitch = { actions.uiActionsEnabled }
+        actions.sessionSwitcher = self
     }
 
     /// Install the local monitors once: `.keyDown` for Ctrl+Tab / Ctrl+Shift+Tab / Esc, and
@@ -74,10 +75,8 @@ final class SessionSwitcher {
         if isActive, !event.modifierFlags.contains(.control) { commit() }
     }
 
-    /// Snapshot the MRU order (live sessions only, capped at `maxCandidates`) and pre-select the previous
-    /// session; no-op with fewer than two sessions. Scoped to the VISIBLE/FILTERED set (`navigableSessions`
-    /// — the flagged set in flagged mode, the MARKED workspaces' sessions while the filter applies, else
-    /// all), so clearing the flag or suspending the filter restores the full MRU.
+    /// Snapshot the MRU order of what the sidebar lists (`navigableSessions`, live sessions only, capped at
+    /// `maxCandidates`) and pre-select the previous session; no-op with nothing else to switch to.
     private func begin() {
         guard let store else { return }
         let valid = Set(store.navigableSessions.map(\.id))
@@ -100,7 +99,7 @@ final class SessionSwitcher {
         // a Ctrl-Tab commit is a user-initiated selection: note activity so it buys the full idle grace
         // before auto-follow can pull the selection back.
         store.noteUserActivity()
-        store.selectSession(candidates[index])
+        store.openSession(candidates[index])
     }
 
     /// Abort an in-progress switch WITHOUT committing a selection — used when a modal overlay (the
@@ -241,6 +240,8 @@ struct SessionSwitcherRow: View {
     var statusShape: StatusShape?
     /// Leads the title with the sidebar's cloud glyph, for a session attached from another Mac.
     var remote = false
+    /// accessory sits before the status glyph: a snoozed row's return time, or its Unsnooze button while hovered.
+    var accessory: AnyView?
 
     /// Read from the non-observable `GhosttyApp` — both the Ctrl-Tab overlay and the popovers mount fresh
     /// on every open, so neither renders a stale size.
@@ -265,6 +266,7 @@ struct SessionSwitcherRow: View {
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 0)
+            if let accessory { accessory }
             if let status, status != .idle {
                 StatusGlyph(status: status, colorHex: statusColorHex, shape: statusShape)
             }

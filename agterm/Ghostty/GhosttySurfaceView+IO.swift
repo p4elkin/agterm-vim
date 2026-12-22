@@ -91,7 +91,7 @@ extension GhosttySurfaceView {
     /// which reads as an empty string. Region: the visible screen by default, the whole screen plus scrollback
     /// when `all` or `lines` is set; `lines` keeps the last N CONTENT lines (trailing blank grid rows trimmed).
     /// Ignores focus and copies-then-frees the buffer like `readSelection`; UTF-8 only, no per-cell color or
-    /// SGR. Covered by the `session.text` XCUITest e2e, which needs a live surface.
+    /// SGR.
     func readScreenText(all: Bool, lines: Int?) -> String? {
         guard let surface else { return nil }
         // a zero-init ghostty_point_s is GHOSTTY_POINT_ACTIVE / GHOSTTY_POINT_COORD_EXACT (both enum 0), not
@@ -166,6 +166,13 @@ extension GhosttySurfaceView {
         let column = Int(((x - columnZeroX) / cellWidth).rounded(.down))
         guard column >= 0, column < Int(size.columns) else { return nil }
         return column
+    }
+
+    /// Ghostty returns a retained copy of its primary Core Text face, including fonts loaded from config files.
+    func primaryFont(at size: Double) -> CTFont? {
+        guard let surface, let raw = ghostty_surface_quicklook_font(surface) else { return nil }
+        let font = Unmanaged<CTFont>.fromOpaque(raw).takeRetainedValue()
+        return CTFontCreateCopyWithAttributes(font, size, nil, nil)
     }
 
     /// This surface's real cell in points, nil when the surface is not created or reports no grid. The

@@ -100,27 +100,66 @@ final class RemoteRowBookTests {
         #expect(marked.markingHandled([child], parent: saved.remoteSessionID, host: saved.host, endpoint: saved.endpoint) == marked)
     }
 
-    @Test func aRecordKeepsTheRowsNameAndAPendingRename() throws {
+    @Test func aRecordKeepsTheOriginsNameApartFromALocalLabel() throws {
         let library = WindowLibrary(directory: directory)
         let window = try #require(library.windows.first)
         let store = try #require(library.store(for: window.id))
         let session = try row(in: store, origin: origin())
         let workspace = try #require(store.workspaces.first?.id)
-        let initial = try #require(RemoteRowBook.Record(session: session, windowID: window.id, workspaceID: workspace,
-                                                        position: 1))
-        #expect(initial.name == RemoteRowBook.Record.Name(value: nil, pending: false))
-        #expect(initial.restoredName == (value: nil, pending: false))
+        func saved() throws -> RemoteRowBook.Record {
+            let record = try #require(RemoteRowBook.Record(session: session, windowID: window.id, workspaceID: workspace,
+                                                           position: 1))
+            let book = RemoteRowBook(directory: directory)
+            try book.save([record])
+            return try #require(book.load().first)
+        }
+        #expect(try saved().name == nil)
+        #expect(try saved().restoredLabel == "remote-session")
 
-        store.renameSession(session.id, to: "deploy box")
-        let saved = try #require(RemoteRowBook.Record(session: session, windowID: window.id, workspaceID: workspace,
-                                                      position: 1))
+        store.applyRemoteName("deploy box", forSession: session.id)
+        #expect(try saved().name == RemoteRowBook.Record.Name(value: "deploy box"))
+        #expect(try saved().restoredLabel == nil)
+
+        store.renameSession(session.id, to: "mine")
+        #expect(try saved().name == RemoteRowBook.Record.Name(value: "deploy box"))
+        #expect(try saved().restoredLabel == "mine")
+
+        store.applyRemoteName("", forSession: session.id)
+        #expect(try saved().name == RemoteRowBook.Record.Name(value: nil))
+    }
+
+    @Test(arguments: [false, true])
+    func aSnoozedRowComesBackSnoozedAndWakesOnlyOnANewWait(waitingAtSave: Bool) throws {
+        let library = WindowLibrary(directory: directory)
+        let window = try #require(library.windows.first)
+        let store = try #require(library.store(for: window.id))
+        let workspace = try #require(store.workspaces.first?.id)
+        let blocked = PresentationStatus(status: .blocked, blink: false, color: nil, shape: nil, pane: nil, changedAt: nil)
+        let session = try row(in: store, origin: origin())
+        store.setRemoteConnection(.connected, forSession: session.id)
+        if waitingAtSave { store.applyRemoteSnapshotStatus(blocked, forSession: session.id) }
+        #expect(store.snooze([session.id], until: Date().addingTimeInterval(3600), mode: .onBlocked))
+        let record = try #require(RemoteRowBook.Record(session: session, windowID: window.id, workspaceID: workspace, position: 0))
         let book = RemoteRowBook(directory: directory)
-        try book.save([saved])
-        let restored = try #require(book.load().first)
+        try book.save([record])
 
-        #expect(restored.name == RemoteRowBook.Record.Name(value: "deploy box", pending: true))
-        #expect(restored.restoredName == (value: "deploy box", pending: true))
-        #expect(restored.sessionName == "remote-session")
+        let back = try row(in: store, origin: origin(), remoteSessionID: "again")
+        store.restoreBookState(try #require(book.load().first), forSession: back.id)
+        #expect(back.snooze == session.snooze)
+
+        store.setRemoteConnection(.connected, forSession: back.id)
+        store.applyRemoteSnapshotStatus(blocked, forSession: back.id)
+        #expect(store.isSnoozed(back) == waitingAtSave)
+    }
+
+    @Test func aRecordWithAPendingRenameFromAnOlderBuildStillDecodes() throws {
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(try record())) as? [String: Any])
+        object["name"] = ["value": "deploy box", "pending": true]
+        let older = try JSONDecoder().decode(RemoteRowBook.Record.self,
+                                             from: JSONSerialization.data(withJSONObject: object))
+
+        #expect(older.name == RemoteRowBook.Record.Name(value: "deploy box"))
+        #expect(older.restoredLabel == nil)
     }
 
     @Test func aRecordAnOlderBuildWroteRestoresTheAttachTimeName() throws {
@@ -131,7 +170,7 @@ final class RemoteRowBookTests {
                                              from: JSONSerialization.data(withJSONObject: object))
 
         #expect(older.name == nil)
-        #expect(older.restoredName == (value: "remote-session", pending: false))
+        #expect(older.restoredLabel == "remote-session")
     }
 
     @Test func aRecordRoundTripsItsParentThroughCodableAndTheBook() throws {

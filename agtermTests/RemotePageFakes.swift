@@ -38,12 +38,6 @@ final class FakePageOrigin: @unchecked Sendable {
         Thread(block: body).start()
     }
 
-    func answerCancels() {
-        for id in state.withLock({ () -> [Int] in defer { heldCancels.removeAll() }; return heldCancels }) {
-            write(.failure(id: id, error: PageServeFrame.cancelled))
-        }
-    }
-
     func close() {
         state.withLock {
             if !descriptorClosed { Darwin.shutdown(fd, SHUT_RDWR) }

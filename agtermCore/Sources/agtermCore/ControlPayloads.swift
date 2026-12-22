@@ -52,6 +52,22 @@ public enum ControlActionsUnsupported {
     }
 }
 
+public struct CheckedSessionClose: Sendable {
+    public enum Refusal: Error {
+        case missingSession, ambiguousSession
+        case windowNotFound(UUID), windowNotOpen
+        case remoteSession, companionsChanged, parkedCompanions, unsupported
+    }
+
+    public let closed: [UUID]
+    public let recent: UUID?
+
+    public init(closed: [UUID], recent: UUID?) {
+        self.closed = closed
+        self.recent = recent
+    }
+}
+
 /// One row of `zmx list`: a daemon, a pane that claims one, or both.
 ///
 /// State and observation travel as raw strings for the same reason the restore modes do — a strict enum
@@ -334,5 +350,51 @@ public struct ControlCursor: Codable, Sendable, Equatable {
 
     public init(column: Int) {
         self.column = column
+    }
+}
+
+/// ControlPageDocument is what `session.overlay.page` read from an HTML overlay in one step, so `page` always names
+/// the document read. `page` is its URL, or a file page's path; exactly one of `html` and `text` is set.
+public struct ControlPageDocument: Codable, Sendable, Equatable {
+    /// maxBytes bounds the UTF-8 body, the limit document and text pages read with.
+    public static let maxBytes = 4 << 20
+
+    public let page: String
+    public let title: String?
+    public let html: String?
+    public let text: String?
+
+    public init(page: String, title: String?, html: String?, text: String?) {
+        self.page = page
+        self.title = title
+        self.html = html
+        self.text = text
+    }
+}
+
+/// ControlRemoteList is `remote.list`'s answer: the `remotes.conf` entries in file order.
+public struct ControlRemoteList: Codable, Sendable, Equatable {
+    public let entries: [ControlRemoteEntry]
+
+    public init(entries: [ControlRemoteEntry]) {
+        self.entries = entries
+    }
+}
+
+/// ControlRemoteEntry is one `remotes.conf` entry; `isSelf` is encoded as `self`, present only when true.
+public struct ControlRemoteEntry: Codable, Sendable, Equatable {
+    public let destination: String
+    public let label: String
+    public let isSelf: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case destination, label
+        case isSelf = "self"
+    }
+
+    public init(destination: String, label: String, isSelf: Bool) {
+        self.destination = destination
+        self.label = label
+        self.isSelf = isSelf ? true : nil
     }
 }

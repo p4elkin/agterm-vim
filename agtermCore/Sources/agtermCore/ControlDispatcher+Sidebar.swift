@@ -15,7 +15,7 @@ extension ControlDispatcher {
         guard let mode = ControlSidebarViewMode.parse(request.args?.mode) else {
             return ControlResponse(ok: false, error: "invalid sidebar mode: \(request.args?.mode ?? "toggle")")
         }
-        return actions.setSidebarViewMode(mode)
+        return actions.setSidebarViewMode(mode, window: request.args?.window)
     }
 
     /// `sidebar.flagged-layout flat|tree|toggle`.

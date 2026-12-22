@@ -22,6 +22,8 @@ public struct ControlDispatcher {
             return actions.controlTree(window: request.args?.window)
         case .eventsRead:
             return dispatchEventsRead(request)
+        case .sessionCloseChecked:
+            return dispatchCheckedClose(request)
         case .sessionNew, .sessionDuplicate, .sessionSelect, .sessionGo, .sessionClose, .sessionTerminate, .sessionRename,
                 .sessionReveal, .sessionMove, .sessionFlag, .sessionPark, .sessionContext, .sessionInfo, .sessionProgress,
                 .sessionSeen, .sessionStatus, .sessionRestore, .sessionMark:
@@ -34,6 +36,10 @@ public struct ControlDispatcher {
             return dispatchSessionRebased(request)
         case .sessionTint, .workspaceTint:
             return dispatchTint(request)
+        case .sessionSnooze:
+            return dispatchSessionSnooze(request)
+        case .sessionUnsnooze:
+            return actions.unsnoozeSession(request.target, window: request.args?.window)
         case .sessionRestart:
             return await dispatchSessionRestart(request)
         case .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
@@ -41,7 +47,7 @@ public struct ControlDispatcher {
                 .sessionCopy, .sessionPaste, .sessionPasteText, .sessionSelectAll, .sessionSearch, .sessionOverlayOpen,
                 .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayReload, .sessionOverlayNavigate,
                 .sessionOverlayResult, .sessionOverlaySubmit, .sessionOverlayDraft, .sessionOverlaySend, .sessionOverlayPush,
-                .sessionOverlayPull, .sessionOverlayCopy, .sessionOverlayText,
+                .sessionOverlayPull, .sessionOverlayCopy, .sessionOverlayText, .sessionOverlayPage,
                 .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle, .sessionOverlayFollow,
                 .sessionOverlaySearch, .sessionOverlayChanges, .sessionOverlayFiles, .sessionOverlayWrap, .sessionOverlayExpand,
                 .sessionBackground,
@@ -61,16 +67,23 @@ public struct ControlDispatcher {
                 .workspaceMove, .workspaceFocus, .workspaceFilter, .workspaceCollapse, .workspaceExpand,
                 .workspaceFlag:
             return await dispatchWorkspaceCommand(request)
-        case .quick, .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun,
+        case .quick, .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun, .keymapRunPane,
                 .configReload, .notify, .themeSet, .themeList, .sidebar, .sidebarMode, .sidebarFlaggedLayout,
-                .sidebarExpand, .sidebarCollapse, .sidebarParked, .sidebarDensity, .sidebarWidth, .normalMode,
+                .sidebarExpand, .sidebarCollapse, .sidebarParked, .sidebarDensity, .sidebarWorkspaceWeight, .sidebarWidth, .normalMode,
                 .restoreClear, .restoreCapture, .sessionPairing, .overlayRedirectToggle, .version:
             return dispatchAppCommand(request)
         case .restoreMode, .zmxList, .zmxPrune, .zmxKill, .zmxKillPane, .zmxReset, .zmxNew, .zmxTree, .zmxAttach,
              .zmxAttachGroup, .zmxPresent, .zmxScreen:
             return await dispatchZmxCommand(request)
-        case .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach, .windowRemoteDismiss:
+        case .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand:
+            return dispatchSidebarPanelCommand(request)
+        case .sidebarProjectionSet, .sidebarProjectionShow, .sidebarProjectionDelete:
+            return dispatchSidebarProjectionCommand(request)
+        case .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach, .windowRemoteDismiss,
+             .windowRemoteReconnect:
             return dispatchDetachCommand(request)
+        case .sessionReconnect:
+            return actions.reconnectSession(request.target, window: request.args?.window)
         case .catalogSubscribe:
             return await actions.catalogSubscribe()
         case .catalogOp:
@@ -94,6 +107,8 @@ public struct ControlDispatcher {
             return await dispatchBrowserCommand(request)
         case .updateCheck:
             return await dispatchUpdateCheck(request)
+        case .remoteList:
+            return await dispatchRemoteList(request)
         case .quickType, .quickText:
             return await dispatchQuickCommand(request)
         case .windowNew, .windowList, .windowSelect, .windowGo, .windowClose, .windowRename,
@@ -103,7 +118,7 @@ public struct ControlDispatcher {
         case .dashboard:
             return dispatchDashboard(request)
         case .debugAppearance:
-            // UI-test-only seam handled app-side in `ControlServer` (needs AppKit + `ContentView.isUITestLaunch`).
+            // UI-test-only seam handled app-side in `ControlServer` (needs `ContentView.isUITestLaunch`).
             return nil
         case .pickOpen, .pickResult, .pickCancel:
             return dispatchPickCommand(request)
@@ -111,6 +126,8 @@ public struct ControlDispatcher {
             return dispatchAskCommand(request)
         case .questionAnswer, .questionPresence:
             return dispatchQuestionCommand(request)
+        case .insert:
+            return await dispatchInsert(request)
         case .msgSend, .msgRead, .msgAck:
             return dispatchMessageCommand(request)
         case .sessionHudOpen, .sessionHudUpdate, .sessionHudClose:
@@ -155,30 +172,47 @@ public struct ControlDispatcher {
         return actions.readEvents(ControlEventReadOptions(cursor: cursor, kinds: kinds, limit: limit))
     }
 
-    /// The `session.new` argument guards, as the error text or nil when the combination is accepted. Separate
-    /// from the command arm so the mutually exclusive pairs do not push `dispatchSessionCommand` over the
-    /// cyclomatic-complexity limit.
-    private func sessionNewGuardError(_ args: ControlArgs?) -> String? {
-        if args?.after != nil, args?.before != nil {
-            return "use either --after or --before, not both"
+    private func dispatchCheckedClose(_ request: ControlRequest) -> ControlResponse {
+        guard let target = request.target.flatMap(UUID.init(uuidString:)) else {
+            return ControlResponse(ok: false, error: "session.close.checked requires one full target UUID")
         }
-        // The anchor sid carries its own workspace, so placement can't also name one.
-        if args?.after != nil || args?.before != nil, args?.workspace != nil || args?.workspaceName != nil {
-            return "session.new takes --after/--before or a workspace, not both"
+        guard let args = request.args, let expected = args.expectCompanions else {
+            return ControlResponse(ok: false, error: "session.close.checked requires expectCompanions (use [] for none)")
         }
-        if args?.workspace != nil, args?.workspaceName != nil {
-            return "use either --workspace or --workspace-name, not both"
+        guard args.targets == nil, args.undoable != true else {
+            return ControlResponse(ok: false, error: "session.close.checked does not support batch or undoable close")
         }
-        if args?.createWorkspace == true, args?.workspaceName == nil {
-            return "--create-workspace requires --workspace-name"
+        guard args.opID == nil, args.epoch == nil, args.rev == nil, args.panes == nil, args.scratch == nil else {
+            return ControlResponse(ok: false, error: "session.close.checked does not support catalog operation arguments")
         }
-        if let error = Session.nameLimitError(args?.name) { return error }
-        // --wait holds the surface after the command exits, so it is meaningless without a command.
-        if args?.wait == true, args?.command == nil {
-            return "--wait requires --command"
+        guard let window = args.window.flatMap(UUID.init(uuidString:)) else {
+            return ControlResponse(ok: false, error: "session.close.checked requires a full UUID for --window")
         }
-        // both answer "the command exited" — one with a prompt that closes, one with a live shell.
-        return nil
+        var companionIDs: Set<UUID> = []
+        for value in expected {
+            guard let id = UUID(uuidString: value) else {
+                return ControlResponse(ok: false, error: "session.close.checked requires full UUIDs in expectCompanions")
+            }
+            companionIDs.insert(id)
+        }
+        switch actions.closeSessionChecked(target, window: window, expectCompanions: companionIDs) {
+        case .success(let result):
+            let group = result.closed.count > 1 ? result.closed.count : nil
+            return ControlResponse(ok: true, result: ControlResult(id: target.uuidString, affected: group,
+                                                                   closed: result.closed.map(\.uuidString), recentID: result.recent?.uuidString))
+        case .failure(let refusal):
+            let error = switch refusal {
+            case .missingSession: ControlResolve.notFoundMessage(noun: "session", target: target.uuidString)
+            case .ambiguousSession: "a session or companion UUID is duplicated in the selected window"
+            case .windowNotFound(let id): ControlResolve.notFoundMessage(noun: "window", target: id.uuidString)
+            case .windowNotOpen: "window not open — window.select it first"
+            case .remoteSession: "session.close.checked requires a local session and local companions"
+            case .companionsChanged: "session companions changed; read tree before retrying"
+            case .parkedCompanions: "session group has companions pending undo"
+            case .unsupported: ControlActionsUnsupported.message(request.cmd.rawValue)
+            }
+            return ControlResponse(ok: false, error: error)
+        }
     }
 
     private func dispatchSessionCommand(_ request: ControlRequest) async -> ControlResponse {
@@ -211,10 +245,10 @@ public struct ControlDispatcher {
             // described by the target. The GUI half is the sidebar row's "Duplicate".
             return actions.duplicateSession(request.target, window: request.args?.window)
         case .sessionSelect:
-            return actions.selectSession(request.target, window: request.args?.window)
+            return actions.selectSession(request.target, window: request.args?.window, reveal: request.args?.noReveal != true)
         case .sessionGo:
             guard let dir = (request.args?.to).flatMap(SessionNavigation.init(wire:)) else {
-                return ControlResponse(ok: false, error: "session.go requires --to next|prev|first|last|next-attention|prev-attention|N")
+                return ControlResponse(ok: false, error: "session.go requires --to next|prev|first|last|next-attention|prev-attention|back|forward|N")
             }
             return actions.goSession(window: request.args?.window, direction: dir)
         case .sessionClose:
@@ -239,8 +273,7 @@ public struct ControlDispatcher {
             guard let name = request.args?.name else {
                 return ControlResponse(ok: false, error: "session.rename requires a name")
             }
-            if let error = Session.nameLimitError(name) { return ControlResponse(ok: false, error: error) }
-            return actions.renameSession(request.target, window: request.args?.window, name: name)
+            return await actions.renameSession(request.target, window: request.args?.window, name: name)
         case .sessionReveal:
             return actions.revealSession(request.target, window: request.args?.window)
         case .sessionMove:
@@ -341,7 +374,7 @@ public struct ControlDispatcher {
 
     /// Non-nil when `text` carries a NUL: libghostty's key-text field is NUL-terminated and slices at the
     /// first zero, dropping the run's tail while the Return after it still submits the shortened line (#455).
-    private func nulRejection(_ text: String) -> ControlResponse? {
+    func nulRejection(_ text: String) -> ControlResponse? {
         guard text.unicodeScalars.contains(where: { $0.value == 0 }) else { return nil }
         return ControlResponse(ok: false, error: "text must not contain a NUL byte")
     }
@@ -424,19 +457,7 @@ public struct ControlDispatcher {
     private func dispatchSessionSurfaceCommand(_ request: ControlRequest) async -> ControlResponse {
         switch request.cmd {
         case .sessionSplit:
-            let args = request.args
-            // The CLI enforces the same pair, but a raw socket client bypasses it, and a wait that no
-            // command can answer would hold nothing.
-            if args?.wait == true, args?.command == nil {
-                return ControlResponse(ok: false, error: "--wait needs --command")
-            }
-            let axis = args?.axis.flatMap(SplitAxis.init(rawValue:))
-            if let raw = args?.axis, axis == nil {
-                return ControlResponse(ok: false, error: "invalid split axis: \(raw) (vertical|horizontal)")
-            }
-            let command = args?.command.map { ControlSplitCommand(command: $0, wait: args?.wait ?? false) }
-            return actions.splitSession(request.target, window: args?.window, mode: args?.mode, axis: axis,
-                                        command: command)
+            return dispatchSessionSplit(request)
         case .sessionSplitClose:
             return actions.closeSessionSplit(request.target, window: request.args?.window)
         case .sessionSwap:
@@ -521,6 +542,8 @@ public struct ControlDispatcher {
             return await dispatchSessionOverlayChanges(request)
         case .sessionOverlayFiles:
             return await dispatchSessionOverlayFiles(request)
+        case .sessionOverlayPage:
+            return await dispatchSessionOverlayPage(request)
         case .sessionOverlayFollow:
             return await dispatchSessionOverlayFollow(request)
         case .sessionOverlayWrap:
@@ -555,12 +578,19 @@ public struct ControlDispatcher {
             return actions.reloadKeymap()
         case .keymapList:
             return actions.listKeymap()
-        case .keymapRun:
+        case .keymapRun, .keymapRunPane:
             // matched exactly: trimming here would make a name that differs only by spaces unreachable
             guard let name = request.args?.name, !name.isEmpty else {
-                return ControlResponse(ok: false, error: "keymap.run requires a command name")
+                return ControlResponse(ok: false, error: "\(request.cmd.rawValue) requires a command name")
             }
-            return actions.runCustomCommand(name: name, target: request.target, window: request.args?.window)
+            var paneID: String?
+            if request.cmd == .keymapRunPane {
+                guard let token = request.args?.paneID, !token.isEmpty else {
+                    return ControlResponse(ok: false, error: "keymap.run.pane requires a pane id")
+                }
+                paneID = token
+            }
+            return actions.runCustomCommand(name: name, target: request.target, window: request.args?.window, paneID: paneID)
         case .version:
             return actions.appIdentity()
         case .configReload:
@@ -588,6 +618,11 @@ public struct ControlDispatcher {
                 return ControlResponse(ok: false, error: "invalid sidebar density: \(request.args?.mode ?? "toggle")")
             }
             return actions.setSidebarDensity(mode)
+        case .sidebarWorkspaceWeight:
+            guard let weight = request.args?.mode.flatMap(SidebarWorkspaceWeight.init(rawValue:)) else {
+                return ControlResponse(ok: false, error: "invalid workspace weight: \(request.args?.mode ?? "none"), want light|regular|medium|semibold|bold")
+            }
+            return actions.setSidebarWorkspaceWeight(weight)
         case .sidebarExpand:
             return actions.expandSidebar(window: request.args?.window)
         case .sidebarCollapse:
@@ -615,48 +650,6 @@ public struct ControlDispatcher {
             return actions.setOverlayRedirectToggle(mode)
         default:
             preconditionFailure("unexpected app command: \(request.cmd.rawValue)")
-        }
-    }
-
-    /// `session.pairing`: parse `mode` (`mirrors`|`viewer`) plus `host`/`name` into a
-    /// `ControlOverlayPairingUpdate`. `host` missing is always rejected — there being nothing to pair or
-    /// clear; an EMPTY `host` clears the field `mode` names (ignoring `name`); a non-empty `host` requires a
-    /// non-empty `name` (the mirrored session's key, or the watching row's), or the request is rejected —
-    /// a pairing naming a host but no session/row could never be read back into a working redirect.
-    ///
-    /// `cwd` is `mirrors` only and stays optional, never rejected: it is the remote session's directory, and
-    /// an older mirror job sends none. Trimmed to nil like `host`, since a whitespace-only path could only
-    /// ever fail later, inside the redirected `cd`, on a machine nobody is watching.
-    private func dispatchSessionPairing(_ request: ControlRequest) -> ControlResponse {
-        let args = request.args
-        guard let rawHost = args?.host else {
-            return ControlResponse(ok: false, error: "session.pairing requires --host (or --clear)")
-        }
-        // trimmed like `name` below: a whitespace-only host would otherwise be stored and could only ever
-        // fail later, at ssh time, on a machine nobody is watching.
-        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch args?.mode {
-        case "mirrors":
-            guard !host.isEmpty else {
-                return actions.setOverlayPairing(request.target, window: args?.window, update: .clearMirrors)
-            }
-            guard let session = args?.name?.trimmedOrNil else {
-                return ControlResponse(ok: false, error: "session.pairing mirrors requires --session")
-            }
-            let source = OverlayMirrorSource(host: host, session: session, cwd: args?.cwd?.trimmedOrNil)
-            return actions.setOverlayPairing(request.target, window: args?.window, update: .setMirrors(source))
-        case "viewer":
-            guard !host.isEmpty else {
-                return actions.setOverlayPairing(request.target, window: args?.window, update: .clearViewer)
-            }
-            guard let row = args?.name?.trimmedOrNil else {
-                return ControlResponse(ok: false, error: "session.pairing viewer requires --row")
-            }
-            return actions.setOverlayPairing(request.target, window: args?.window,
-                                             update: .setViewer(host: host, row: row))
-        default:
-            return ControlResponse(ok: false,
-                                   error: "invalid session.pairing mode: \(args?.mode ?? "") (mirrors|viewer)")
         }
     }
 

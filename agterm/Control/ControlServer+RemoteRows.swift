@@ -50,14 +50,14 @@ extension ControlServer {
         }
         guard !present, let left = record.daemonsByPane[.left],
               let count = store.workspaces.first(where: { $0.id == entry.workspaceID })?.sessions.count else { return }
-        let name = record.restoredName
         let row = RemoteRow(host: record.host, endpoint: record.endpoint, sessionName: record.sessionName,
                             remoteSessionID: record.remoteSessionID, presentationVersion: record.presentationVersion,
                             left: left, right: record.daemonsByPane[.right],
-                            splitAxis: record.splitAxis, name: name.value, namePending: name.pending)
+                            splitAxis: record.splitAxis, name: record.restoredLabel)
         let placement = RemotePlacement(store: store, workspace: entry.workspaceID, parent: parent,
                                         position: position.map { min(max($0, 0), count) }, select: false)
         guard case .inserted(let created) = insertRemoteRow(row, at: placement, claim: false, asleep: true) else { return }
+        store.restoreBookState(record, forSession: created.id)
         // the row's wake builds its lines and takes these leads back (`renewAttachLines`)
         var leads: [UUID: String] = [:]
         leads[created.paneIdentity] = record.leads?[.left]

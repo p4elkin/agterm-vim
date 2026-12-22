@@ -48,7 +48,7 @@ extension ControlServer {
 
     var macCatalogVersions: CatalogVersions {
         CatalogVersions(server: identity.version, protocolVersion: PresentationCodec.version, catalog: CatalogCodec.version,
-                        live: originLiveActive(), statusSince: true, windows: true)
+                        live: originLiveActive(), statusSince: true, windows: true, checkedClose: true)
     }
 
     var originHostName: String { Host.current().localizedName ?? "this Mac" }
@@ -78,6 +78,7 @@ extension ControlServer {
     /// request without an operation id. It never reaches the remote route: the window is this Mac's own.
     func originOperation(_ request: ControlRequest) async -> ControlResponse? {
         guard let opID = request.args?.opID else { return nil }
+        if let refusal = CatalogOperationBook.operationIDRefusal(for: request.cmd) { return refusal }
         switch originStore(request.args?.window) {
         case .failure(let refusal): return ControlResponse(ok: false, error: refusal.message(host: originHostName))
         case .success(let origin):
@@ -200,6 +201,10 @@ extension ControlServer {
                 return count > 0 ? count : nil
             }
             shape.question = { [weak self] session in self?.heldBook.catalogQuestion(forSession: session) }
+            // reads the observable settings rather than GhosttyApp's mirror, so a Settings edit republishes the catalog
+            shape.configuredStatus = { [settingsModel] state in
+                (settingsModel.settings.effectiveStatusShape(for: state), settingsModel.settings.statusColorHex(for: state))
+            }
             let options = OriginCatalog.Options(epoch: originEpoch, staleTimeout: 30, shape: shape,
                                                 versions: macCatalogVersions) { [weak self] window in
                 (self?.library.recentClosedItems(inWindow: window) ?? []).map(ControlRecentItem.init)
@@ -235,7 +240,7 @@ extension ControlServer {
         switch request.cmd {
         case .sessionUndo:
             let id = request.target.flatMap(UUID.init(uuidString:))
-            guard let id, await store.preservingSelection({ store.undoPendingClose(id) }) else {
+            guard let id, await store.preservingSelection({ store.undoPendingClose(id, recordsHistory: false, wakes: false) }) else {
                 return ControlResponse(ok: false, error: AppStore.closeNoLongerUndoable)
             }
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))

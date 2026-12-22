@@ -65,6 +65,9 @@ extension WindowContentView {
                 }
                 Spacer().frame(width: 12)
             }
+            if shows(.backForward) {
+                historyPair.padding(.trailing, 14)
+            }
             titleLabel
                 // the title text falls through to the drag/zoom layer behind it, so double-click zooms and
                 // drag moves the window; the rest of the row is non-hittable spacers plus the buttons.
@@ -88,12 +91,13 @@ extension WindowContentView {
     }
 
     /// The title bar's trailing action cluster, each button gated by its Interface toggle: recent-sessions /
-    /// attention popovers, per-session scratch / split controls, window-overlay dashboard / quick terminal
+    /// snoozed / attention popovers, per-session scratch / split controls, window-overlay dashboard / quick terminal
     /// and the custom-commands popover. A separator sits ONLY where two groups that each still show 2+
     /// buttons meet, so a group reduced to one button flows in unbracketed and an empty group lets its
     /// neighbors meet directly.
     private var titlebarTrailingActions: some View {
         let showRecent = shows(.recentSessions)
+        let showSnoozed = shows(.snoozed)
         let showAttention = attentionButtonEnabled // the bell keeps its own separate Notifications setting
         let showScratch = shows(.scratch)
         let showSplit = shows(.split)
@@ -101,13 +105,14 @@ extension WindowContentView {
         let showDashboard = shows(.dashboard)
         let showQuick = shows(.quickTerminal)
         let showCustom = shows(.customCommands)
-        let countA = (showRecent ? 1 : 0) + (showAttention ? 1 : 0)
+        let countA = (showRecent ? 1 : 0) + (showSnoozed ? 1 : 0) + (showAttention ? 1 : 0)
         let countB = (showScratch ? 1 : 0) + (showSplit ? 1 : 0) + (showOverlayToggle ? 1 : 0)
         let countC = (showDashboard ? 1 : 0) + (showQuick ? 1 : 0) + (showCustom ? 1 : 0)
         // a separator only between two 2+-button groups (the host-free rule, unit-tested in agtermCore).
         let dividers = InterfaceElement.titlebarGroupDividers(countA: countA, countB: countB, countC: countC)
         return HStack(spacing: 14) {
             if showRecent { recentSessionsButton.labelStyle(.iconOnly) }
+            if showSnoozed { snoozedButton.labelStyle(.iconOnly) }
             if showAttention { attentionButton.labelStyle(.iconOnly) }
             if dividers.afterA { titlebarDivider }
             if showScratch { scratchButton.labelStyle(.iconOnly) }
@@ -227,6 +232,37 @@ extension WindowContentView {
         }
         .toolTip(helpHint("Toggle Sidebar", .toggleSidebar), isShown: titlebarTipsShown)
         .accessibilityIdentifier("sidebar-toggle-button")
+    }
+
+    /// Back or Forward through the sessions this window visited. Zoom and the dashboard swap in a bar without it.
+    private func historyButton(back: Bool) -> some View {
+        let enabled = !pick.modalPending && store.canNavigateHistory(back ? .back : .forward)
+        let title = back ? "Back" : "Forward"
+        return Button {
+            if back { actions.selectSessionBack() } else { actions.selectSessionForward() }
+        } label: {
+            Label(title, systemImage: back ? "chevron.left" : "chevron.right")
+        }
+        .buttonStyle(HistoryButtonStyle(tint: chromeText, width: toolbarMode == .normal ? 22 : 20, leading: back))
+        .toolTip(helpHint(title, back ? .sessionBack : .sessionForward), isShown: titlebarTipsShown)
+        .disabled(!enabled)
+        .accessibilityIdentifier(back ? "back-button" : "forward-button")
+    }
+
+    /// The Back/Forward pair as one segmented pill, so it reads as a single control rather than two glyphs.
+    private var historyPair: some View {
+        let height = HistoryButtonStyle.height
+        let shape = RoundedRectangle(cornerRadius: HistoryButtonStyle.radius)
+        return HStack(spacing: 0) {
+            historyButton(back: true)
+            Rectangle().fill(chromeText.opacity(0.2)).frame(width: 1, height: height - 6).allowsHitTesting(false)
+            historyButton(back: false)
+        }
+        .labelStyle(.iconOnly)
+        .imageScale(.small)
+        .background(shape.fill(chromeText.opacity(0.08)).frame(height: height).allowsHitTesting(false))
+        .overlay(shape.strokeBorder(chromeText.opacity(0.15), lineWidth: 0.5).frame(height: height)
+            .allowsHitTesting(false))
     }
 
     private var splitButton: some View {
@@ -386,7 +422,7 @@ struct TitlebarLabel: View {
                         Image(systemName: InterfaceElement.remoteHost.symbolName!)
                             .fixedSize()
                             .accessibilityHidden(true)
-                        RemoteHostTextLayout {
+                        CappedTextLayout {
                             Text(verbatim: host)
                                 .truncationMode(.middle)
                         }
@@ -410,8 +446,10 @@ struct TitlebarLabel: View {
         // MIDDLE under its own ceiling instead, so an ssh target retains both of its ends.
         .lineLimit(1)
         .truncationMode(.tail)
-        // fixed-width slot, so the label's width stays put while an animated title ticks (#516)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // fixed-width slot, so the label's width stays put while an animated title ticks (#516); a zero
+        // minimum and the clip let a crowded row squeeze the label instead of shifting the buttons.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
     }
 
     private var composition: TitlebarComposition {
@@ -433,8 +471,45 @@ struct TitlebarLabel: View {
     }
 }
 
-/// Caps the host without expanding short names or preventing compression beside the sidebar.
-private struct RemoteHostTextLayout: Layout {
+/// HistoryButtonStyle draws one half of the Back/Forward pill in the theme's text color, which a plain style
+/// would keep at full strength whether disabled or pressed. Its hit area is taller than the drawn half.
+private struct HistoryButtonStyle: ButtonStyle {
+    static let height: CGFloat = 18
+    static let radius: CGFloat = 4
+    static let hitHeight: CGFloat = 24
+    let tint: Color
+    let width: CGFloat
+    let leading: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HistoryButton(configuration: configuration, tint: tint, width: width, leading: leading)
+    }
+}
+
+private struct HistoryButton: View {
+    let configuration: ButtonStyleConfiguration
+    let tint: Color
+    let width: CGFloat
+    let leading: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+
+    var body: some View {
+        let radius = HistoryButtonStyle.radius
+        let half = UnevenRoundedRectangle(topLeadingRadius: leading ? radius : 0, bottomLeadingRadius: leading ? radius : 0,
+                                          bottomTrailingRadius: leading ? 0 : radius, topTrailingRadius: leading ? 0 : radius)
+        configuration.label
+            .foregroundStyle(tint.opacity(isEnabled ? 1 : 0.35))
+            .frame(width: width, height: HistoryButtonStyle.height)
+            .background(half.fill(tint.opacity(isEnabled ? (configuration.isPressed ? 0.22 : hovered ? 0.1 : 0) : 0)))
+            .frame(height: HistoryButtonStyle.hitHeight)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
+/// Caps a name without expanding a short one or preventing compression.
+struct CappedTextLayout: Layout {
     static let ceiling: CGFloat = 240
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

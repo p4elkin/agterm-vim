@@ -5,12 +5,9 @@ import Foundation
 extension AppStore {
     /// Records what an attach learned about the origin. Set right after the row is created, not at
     /// construction like `remoteHost`: the row is saved only once it has a binding, so this saves it.
-    /// `namePending` carries a rename the row book saved before the origin confirmed it.
-    public func bindRemote(_ binding: RemoteBinding, forSession id: UUID, namePending: Bool = false) {
+    public func bindRemote(_ binding: RemoteBinding, forSession id: UUID) {
         guard let row = session(withID: id) else { return }
-        var state = RemotePresentationState(binding: binding)
-        state.namePending = namePending
-        row.remotePresentation = state
+        row.remotePresentation = RemotePresentationState(binding: binding)
         save()
     }
 
@@ -31,53 +28,38 @@ extension AppStore {
         if previous != session.effectiveContext { scheduleTreeChanged() }
     }
 
-    /// Applies the origin's custom name, nil when it has none. While a rename made here is pending, only
-    /// echoes are taken, and they change nothing but the flag, which ends with the echo of the last rename
-    /// sent: any other name is older than ours, which the origin has yet to apply and will echo after it.
-    /// Never goes through `renameSession`, which would send the origin's own name back to it.
+    /// applyRemoteName records the origin's manual name of an attached terminal session, saved and kept while a local
+    /// name hides it; nil, from an origin that predates names, forgets one recorded earlier.
     public func applyRemoteName(_ name: String?, forSession id: UUID) {
-        guard let session = session(withID: id), let state = session.remotePresentation else { return }
-        let value = Self.remoteName(name)
-        if state.namePending {
-            // a pending flag restored from the row book has nothing in flight; the snapshot settles it
-            if let head = state.namesInFlight.first {
-                guard value == head else { return }
-                session.remotePresentation?.namesInFlight.removeFirst()
-                guard session.remotePresentation?.namesInFlight.isEmpty == true else { return }
-            }
-            guard value == session.customName else { return }
-            session.remotePresentation?.namePending = false
-            scheduleTreeChanged()
-            return
-        }
-        guard session.customName != value else { return }
-        session.customName = value
-        scheduleTreeChanged()
+        guard let session = session(withID: id), session.mirrorsOriginName else { return }
+        let shown = session.displayName, local = session.customName, mirrored = session.mirroredName
+        session.mirroredName = name.map { TerminalText.sanitized($0).trimmedOrNil ?? "" }
+        session.dropCopiedName()
+        guard local != session.customName || mirrored != session.mirroredName else { return }
+        save()
+        if shown != session.displayName { scheduleTreeChanged() }
     }
 
-    /// Applies the name a snapshot carries. True when a rename made here is still pending and the snapshot
-    /// does not carry it yet: the row keeps its name, and the caller sends it to the origin. A snapshot comes
-    /// with every reconnect, which is how a rename made while the stream was down reaches the origin. What was
-    /// in flight on the old stream is forgotten: the push is now the only rename an echo can answer.
-    public func applyRemoteSnapshotName(_ name: String?, forSession id: UUID) -> Bool {
-        guard let session = session(withID: id), let state = session.remotePresentation else { return false }
-        guard state.namePending else {
-            applyRemoteName(name, forSession: id)
-            return false
+    /// restoreBookState puts back the origin name and the snooze a restored row was saved with.
+    public func restoreBookState(_ record: RemoteRowBook.Record, forSession id: UUID) {
+        guard let session = session(withID: id) else { return }
+        if let name = record.name, session.mirrorsOriginName {
+            session.mirroredName = name.value.map(TerminalText.sanitized)?.trimmedOrNil ?? ""
+            session.dropCopiedName()
         }
-        if Self.remoteName(name) != session.customName {
-            session.remotePresentation?.namesInFlight = [session.customName]
-            return true
-        }
-        session.remotePresentation?.namesInFlight = []
-        session.remotePresentation?.namePending = false
-        scheduleTreeChanged()
-        return false
+        session.snooze = SessionSnooze(savedUntil: record.snoozedUntil, mode: record.snoozeMode)
+        session.snoozeEpisode = record.snoozeWaiting == true
+        if session.snooze != nil { sweepSnoozes() }
     }
 
-    /// A name from the origin held to the rules `renameSession` applies, so its echo compares equal here.
-    private static func remoteName(_ name: String?) -> String? {
-        name.flatMap { TerminalText.sanitized($0).trimmedOrNil }
+    /// applyAcceptedRename records a rename the origin accepted from this Mac: its name replaces any local one here.
+    public func applyAcceptedRename(_ name: String, forSession id: UUID) {
+        guard let session = session(withID: id), session.mirrorsOriginName else { return }
+        let shown = session.displayName
+        session.mirroredName = TerminalText.sanitized(name).trimmedOrNil ?? ""
+        session.customName = nil
+        save()
+        if shown != session.displayName { scheduleTreeChanged() }
     }
 
     /// applyRemoteInfo records the origin's info line, kept even while a local line hides it; one that does not
@@ -112,7 +94,9 @@ extension AppStore {
             AgentIndicator(status: $0.status, blink: $0.blink, autoReset: $0.autoReset ?? false, color: $0.color,
                            shape: $0.shape, statusPane: owner?.pane, note: $0.note.flatMap(Self.validMirroredNote))
         } ?? AgentIndicator()
-        setAgentIndicator(indicator, forSession: id)
+        writeAgentIndicator(indicator, forSession: id, announce: status?.restored != true)
+        // set after the write, which already published, so `presentationStatus` stamps `restored` on later snapshots
+        session.statusRestored = status?.restored == true
         // the origin's word replaces any local pane activity, which a later local clear would otherwise bring back
         session.paneActivity.removeAll()
         session.remotePresentation?.activePanes = status.map(\.activePanes) ?? []
@@ -139,6 +123,14 @@ extension AppStore {
         applyRemoteStatus(status, forSession: id)
     }
 
+    /// applyRemoteStatusSince takes the origin's status stamp after its status was applied. A status this Mac set and a
+    /// snapshot left in place keeps its own stamp, and an origin that sends none leaves the local history.
+    public func applyRemoteStatusSince(_ stamp: Double?, forSession id: UUID) {
+        guard let stamp, let session = session(withID: id), let state = session.remotePresentation else { return }
+        if !state.statusBridged, session.agentIndicator.status != .idle { return }
+        session.statusSince = Date(timeIntervalSince1970: stamp)
+    }
+
     /// Moves the stream's state. Leaving `connected` withdraws what the bridge put on screen, since a glyph
     /// or a panel outliving the stream that fed it would describe nothing.
     public func setRemoteConnection(_ connection: RemotePresentationConnection, forSession id: UUID) {
@@ -149,7 +141,17 @@ extension AppStore {
         if connection == .connected, state.rowState == .endedOnHost { setRemoteRowState(.attached, forSession: id) }
         if connection == .connected { armRemoteSeen(forSession: id) }
         guard state.connection == .connected, connection != .connected else { return }
+        // the glyph goes with the stream, but the wait it showed goes on; the reconnect snapshot decides
+        snoozeEpisodeKept = true
         withdrawRemoteReplicas(of: session)
+        snoozeEpisodeKept = false
+    }
+
+    /// setRemoteStreamPaused records whether `id`'s stream waits for an explicit retry.
+    public func setRemoteStreamPaused(_ paused: Bool, forSession id: UUID) {
+        guard let session = session(withID: id), let state = session.remotePresentation, state.streamPaused != paused else { return }
+        session.remotePresentation?.streamPaused = paused
+        session.remoteConnectionRevision += 1
     }
 
     /// sendToOrigin hands `body` to the origin of a session this Mac presents or leads a pane of; false when it does
@@ -257,6 +259,8 @@ extension AppStore {
         closeBridgedHud(forSession: id)
         // the origin takes a handed-over ask back when the stream goes, so the replica must not answer it
         if session.askReplica { session.releaseAsk() }
+        // an ended session also ends a wait an earlier dropped stream kept; a dropped stream skips this
+        noteSnoozeEpisode(session)
         SessionPickBook.shared.dropReplicas(forSession: id)
         orphanReplicaOverlays(of: session)
         closeReplicaPages(of: session)
@@ -290,7 +294,7 @@ extension AppStore {
         }
         session.setOverlayReplica(OverlayReplica(job: overlay.job), pane: pane)
         session.onReplicaOverlayClosed = closed
-        if overlay.follow { selectSession(id) }
+        if overlay.follow { followSession(id) }
         return true
     }
 
@@ -408,13 +412,13 @@ extension AppStore {
     /// The `tree` read-back of this Mac's stream to `session`'s origin, nil for a local session.
     func presentationNode(of session: Session) -> ControlPresentationNode? {
         guard let state = session.remotePresentation else { return nil }
-        let pending: Bool? = state.namePending ? true : nil
+        let paused: Bool? = state.streamPaused ? true : nil
         switch state.connection {
-        case .connecting: return ControlPresentationNode(state: "connecting", mode: state.mode.rawValue, namePending: pending)
-        case .connected: return ControlPresentationNode(state: "connected", mode: state.mode.rawValue, namePending: pending)
-        case .unsupported: return ControlPresentationNode(state: "unsupported", mode: state.mode.rawValue, namePending: pending)
+        case .connecting: return ControlPresentationNode(state: "connecting", mode: state.mode.rawValue, paused: paused)
+        case .connected: return ControlPresentationNode(state: "connected", mode: state.mode.rawValue, paused: paused)
+        case .unsupported: return ControlPresentationNode(state: "unsupported", mode: state.mode.rawValue, paused: paused)
         case .failed(let reason):
-            return ControlPresentationNode(state: "failed", mode: state.mode.rawValue, error: reason, namePending: pending)
+            return ControlPresentationNode(state: "failed", mode: state.mode.rawValue, error: reason, paused: paused)
         }
     }
 
@@ -466,11 +470,50 @@ extension Session {
         return remotePresentation?.connection
     }
 
+    /// remoteStreamPaused is `RemotePresentationState.streamPaused`, read so a change redraws.
+    var remoteStreamPaused: Bool {
+        _ = remoteConnectionRevision
+        return remotePresentation?.streamPaused == true
+    }
+
     /// remoteRowNotice is the line under a remote row: an ended session names its host, others say what their
     /// presentation stream is doing, nil when there is nothing to say.
     public var remoteRowNotice: String? {
         guard let host = remoteHost, remotePresentation?.originEnded != true else { return nil }
         if ended { return "Ended on \(host)" }
+        if remoteStreamPaused {
+            return "The SSH agent refused to sign the login to \(host), so agterm stopped retrying. "
+                + "Choose Retry Connection from the session's menu to try again."
+        }
+        // a page row's failure can come from its page channel, which Retry Connection does not reopen
+        if content != .terminal, case .failed(let reason) = remoteConnection {
+            return "Lost the connection to \(host) (\(reason)), retrying. Close and reattach the session to retry now."
+        }
         return remotePresentation?.rowNotice(host: host)
+    }
+
+    /// mirrorsOriginName is whether the session is a terminal attached from another host, the only kind whose name
+    /// follows its origin; page rows and a server window's rows keep their own naming.
+    var mirrorsOriginName: Bool {
+        guard content == .terminal, let binding = remotePresentation?.binding else { return false }
+        return !binding.catalogOwned && binding.origin != nil
+    }
+
+    /// dropCopiedName clears a `customName` that is only the label attach copied from the origin, once the origin's
+    /// own name is known; a different `customName` is a local alias and stays.
+    func dropCopiedName() {
+        guard mirroredName != nil, let label = remotePresentation?.binding.origin?.sessionName,
+              customName != nil, customName == TerminalText.sanitized(label).trimmedOrNil else { return }
+        customName = nil
+    }
+}
+
+extension AppStore {
+    /// remoteRowNotice is `session`'s notice, except that a row of a remote window whose new logins are paused says so
+    /// while its stream is down: its own Retry Connection cannot start that login.
+    public func remoteRowNotice(for session: Session) -> String? {
+        guard catalogPaused, let host = session.remoteHost, session.remotePresentation?.binding.catalogOwned == true,
+              !session.ended, case .failed = session.remoteConnection else { return session.remoteRowNotice }
+        return RemoteCatalogMirror.pausedNotice(host: host)
     }
 }

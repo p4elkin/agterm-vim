@@ -24,7 +24,8 @@ extension AppStore {
                             liveReset: ControlLiveResetReadback? = nil, indexUnsaved: Bool = false,
                             flaggedLayout: FlaggedViewLayout? = nil, htmlZoom: Double? = nil,
                             linkOpenMode: LinkOpenMode? = nil, rebased: ControlRebasedNode? = nil,
-                            sidebarDensity: SidebarDensity? = nil) -> ControlTree {
+                            sidebarDensity: SidebarDensity? = nil,
+                            sidebarWorkspaceWeight: SidebarWorkspaceWeight? = nil) -> ControlTree {
         let activeID = selectedSessionID
         // `currentWorkspaceID`, not the selected session's owner: an EMPTY destination selects nothing, so
         // deriving this from the selection alone made `tree` name the workspace `workspace.go` just left.
@@ -47,6 +48,7 @@ extension AppStore {
                 let idle = session.agentIndicator.status == .idle
                 let status = idle ? nil : session.agentIndicator.status.rawValue
                 let statusPane = idle ? nil : session.agentIndicator.statusPane?.rawValue
+                let attached = AttachedOrigin(session) != nil
                 let surfaces = TerminalZoomSurface.allCases.compactMap { surface -> ControlSurfaceNode? in
                     guard surface.isAvailable(in: session) else { return nil }
                     let id = TerminalSurfaceID(sessionID: session.id, surface: surface).rawValue
@@ -64,7 +66,9 @@ extension AppStore {
                                               reconnect: RemoteReconnectBook.shared.readback(pane: pane), attachEnded: attachEnded(pane),
                                               paneID: token?.isEmpty == false ? token : nil,
                                               pendingMessages: pendingMessages(session, pane: pane, token: token),
-                                              remote: remotelyPresented(session, pane: pane))
+                                              remote: remotelyPresented(session, pane: pane),
+                                              originPaneID: attached && (surface == .primary || surface == .split)
+                                                  ? pane.flatMap { AttachedOrigin.originPaneID(of: session, local: $0) } : nil)
                 }
                 var node = ControlSessionNode(id: session.id.uuidString, name: session.displayName,
                                               cwd: (session.content == .page ? parent(of: session) : nil)?.effectiveCwd
@@ -111,6 +115,7 @@ extension AppStore {
                                               statusColor: idle ? nil : session.agentIndicator.color,
                                               statusShape: idle ? nil : session.agentIndicator.shape?.rawValue,
                                               statusChangedAt: session.statusChangedAt?.timeIntervalSince1970,
+                                              statusSince: session.statusSince?.timeIntervalSince1970,
                                               statusNote: idle ? nil : session.agentIndicator.note,
                                               activePanes: activePanes(of: session),
                                               background: session.backgroundWatermark,
@@ -146,7 +151,11 @@ extension AppStore {
                                               content: session.content == .page ? "page" : nil, info: session.effectiveInfo,
                                               remoteSessionID: session.remoteSessionID,
                                               followsCompanions: session.parentID == nil && session.remotePresentation?.followsCompanions == true ? true : nil,
-                                              progress: progressNodes(of: session))
+                                              progress: progressNodes(of: session),
+                                              snoozedUntil: activeSnooze(session)?.until.timeIntervalSince1970,
+                                              snoozeEffectiveUntil: snoozeReturn(of: session)?.timeIntervalSince1970,
+                                              snoozeWake: snoozeMode(of: session)?.rawValue,
+                                              snoozeShowing: isSnoozed(session) ? session.snoozeShowing : nil)
                 if session.remoteHost != nil {
                     node.remoteState = session.remotePresentation?.rowState.rawValue
                     node.remoteSession = session.remotePresentation?.binding.remoteSessionID
@@ -183,7 +192,19 @@ extension AppStore {
                            pickPending: pickPending(), askPending: askPending(), app: app, liveReset: liveReset,
                            indexUnsaved: indexUnsaved ? true : nil, snapshotUnsaved: snapshotUnsaved ? true : nil,
                            linkOpenMode: linkOpenMode?.rawValue, rebased: rebased,
-                           sidebarDensity: sidebarDensity?.rawValue)
+                           sidebarDensity: sidebarDensity?.rawValue,
+                           sidebarWorkspaceWeight: sidebarWorkspaceWeight?.rawValue,
+                           canGoBack: headless ? nil : canNavigateHistory(.back),
+                           canGoForward: headless ? nil : canNavigateHistory(.forward),
+                           sidebarPanel: sidebarPanelNode(), snoozeWakeMode: snoozeWakeDefault.rawValue,
+                           activeProjection: activeProjection, projections: projectionNodes())
+    }
+
+    private func projectionNodes() -> [ControlSidebarProjectionNode]? {
+        guard !sidebarProjections.isEmpty else { return nil }
+        return sidebarProjections.keys.sorted().map {
+            ControlSidebarProjectionNode(name: $0, sessions: (liveMembers(ofProjection: $0) ?? []).map(\.uuidString))
+        }
     }
 
     /// The tree's `paneOverlays`: the panes covered by their own overlay, omitted when neither is.

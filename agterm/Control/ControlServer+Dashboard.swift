@@ -5,7 +5,7 @@ extension ControlServer {
     /// Open or close the target window's dashboard overlay — the app side of the host-free `dashboard`
     /// command (the dispatcher validated the args and built `fontMode`, but does not cap the ids). Resolves
     /// `window ?? frontmost` to an OPEN window's store. `mru` takes up to `DashboardLayout.maxCells` of that
-    /// store's most-recently-used sessions (fewer if it has fewer, nothing unresolved); otherwise each id
+    /// store's most-recently-used sessions in scope (fewer if it has fewer, nothing unresolved); otherwise each id
     /// parses as a `DashboardTarget` and its head resolves within THAT store, misses reported in
     /// `result.text`. A bare id EXPANDS in order into pane cells — always `.primary`, plus `.split` when it
     /// `hasSplit` (both shells alive), so a split shows as TWO cells — while a `:left`/`:right` suffix (#331)
@@ -63,8 +63,10 @@ extension ControlServer {
             }
             // the shared host-free helper: ONE expansion+cap implementation with AppActions.toggleDashboard.
             // it also dedups, so a bare id beside a pane ref for the same session cannot double-host a surface.
-            let (members, droppedPanes) = store.dashboardMembers(for: resolvedTargets,
-                                                                 limit: DashboardLayout.maxCells)
+            let (expanded, droppedPanes) = store.dashboardMembers(for: resolvedTargets,
+                                                                  limit: DashboardLayout.maxCells)
+            if !mru { Set(expanded.map(\.session)).forEach { store.wakeForOpen($0) } }
+            let members = expanded
             // guard the EXPANSION, not the resolved targets: with pane refs they are no longer equivalent.
             // `dashboard <id>:right` on a session with no split resolves the id but expands to nothing, and
             // opening with an empty member set would clear the window's zoom and silently close a live

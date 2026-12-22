@@ -21,15 +21,15 @@ agtermctl tree --json | jq -r '.result.tree.workspaces[].sessions[]
 
 ## Capture or reset the restore-on-restart commands
 
-The `rerun` restore mode saves each pane's foreground command at quit. Clear those saved commands in any
-mode so a future rerun launch restores plain shells:
+The `rerun` and `live` restore modes save each pane's foreground command every 5 minutes and at quit. Clear the
+saved commands in any mode; the next save records again whatever is still running:
 
 ```bash
 agtermctl restore clear
 ```
 
-Or capture them now, so an exit that never reaches a clean quit (a force quit, a crash, a hard reset)
-restores like one. It requires this launch to be in `rerun` mode and answers with the number of panes it captured:
+Or capture them now, without waiting for the next 5-minute save. It
+requires `rerun` to be configured for the next launch and answers with the number of panes it captured:
 
 ```bash
 agtermctl restore capture
@@ -158,11 +158,12 @@ agtermctl restore mode live     # for the next launch
 
 `session restore` pins a shell line that a pane re-runs on the NEXT launch, overriding the captured
 foreground. It is written now and consumed at the next launch (it never touches the running session), and
-it is sticky — it fires again on every restart until cleared. Read it back on `tree` as the node's
+it is sticky — it stays set until cleared. Read it back on `tree` as the node's
 `restoreCommand` / `splitRestoreCommand`.
 
-In fresh-shell or live mode, a command or `--none` is saved for a future rerun launch and the response
-names the active mode. `--clear` works in every mode. A pin never opts one session out of live mode.
+It runs in rerun mode, and in live mode when the pane's live shell is gone. In fresh-shell mode, a command or
+`--none` is saved for a future rerun or live launch and the response names the active mode. `--clear` works
+in every mode. A pin never opts one session out of live mode.
 
 ```bash
 agtermctl session restore "claude --resume abc123" --target "$AGTERM_SESSION_ID"  # pin a shell line
@@ -586,6 +587,23 @@ agtermctl session park off --target a1b2
 `park` takes `on|off|toggle` and defaults to `toggle`; there is no `clear` mode. Both edges emit a
 `session.parked` event, so `agtermctl events --kind session.parked` follows the marks live.
 
+## Show only some sessions in the sidebar
+
+A projection is a named list of sessions the sidebar shows in place of the tree, under their workspace rows.
+It lives in memory per window, so a script or custom command rebuilds it after a restart.
+
+```bash
+agtermctl sidebar projection set work "$AGTERM_SESSION_ID" a1b2 c3d4   # store it (does not show it)
+agtermctl sidebar projection show work                                 # the sidebar now lists only these
+ids=$(agtermctl tree --json | jq -r '[.result.tree.workspaces[].sessions[]
+  | select((.status // "idle") != "idle") | .id] | .[]')
+agtermctl sidebar projection set busy $ids                             # sessions with a status right now
+agtermctl sidebar projection show busy
+agtermctl sidebar mode tree                                            # back to the ordinary tree
+```
+
+The `recent-projection` cookbook recipe keeps such a list current from `status` and `statusSince`.
+
 ## Acknowledge a driven session's notifications without stealing focus
 
 An orchestrator relaying a session's output elsewhere (Telegram, another agent) fires `notify` to signal
@@ -639,12 +657,9 @@ agtermctl workspace focus off --target a1b2                   # unmark it; the t
 member with the whole tree still on screen and applied ONCE with `workspace filter on`. `workspace
 filter off` suspends it WITHOUT losing the set, so peeking at everything and coming back costs one call
 each way. Membership reads back per workspace as `focused`, the flag as the tree-level
-`workspaceFilter`, and a workspace row renders iff
-`sidebarVisible && ((sidebarMode == "tree" && (!workspaceFilter || focused)) || (sidebarMode == "flagged" &&
-sidebarFlaggedLayout == "tree" && one of its sessions is flagged))` — no workspace row renders at
-all with the sidebar hidden or under the flat flagged list, and the flagged tree ignores the filter; in `tree`
-mode with the filter off the whole tree is on screen regardless of membership, and only with the filter
-on does visibility narrow to the members. `filter on` with nothing marked is refused, so an applied
+`workspaceFilter` (the full row-visibility rule is on the `focused` field in reference.md's `tree` section). In
+the ordinary tree with the filter off the whole tree is on screen regardless of membership, and only with the
+filter on does visibility narrow to the members; the flagged view and a projection ignore it. `filter on` with nothing marked is refused, so an applied
 filter always has a visible member and the pair can never disagree with what is on screen.
 
 ```bash
@@ -915,7 +930,7 @@ agtermctl surface zoom hide --target "$surface"
 
 # Look at the session under a running overlay and come back; the overlay keeps running meanwhile.
 # The explicit id matters: with an overlay open, a bare `surface zoom` zooms the overlay itself.
-agtermctl surface zoom toggle --target "surface:$sid:left"
+agtermctl surface zoom toggle --target "surface:${sid}:left"
 
 # Read the current zoom back (the zoomed surface's control id; null when nothing is zoomed).
 agtermctl tree --json | jq -r '.result.tree.zoomedSurface'
@@ -965,7 +980,7 @@ agtermctl dashboard --mru --auto-size
 
 # name ONE pane of a split session with a :left/:right suffix, so the pane you don't want costs no cell.
 # a bare id still takes every pane, and the suffix works on any head (`active:left`, a unique prefix).
-agtermctl dashboard "$a:left" "$b:right" --auto-size
+agtermctl dashboard "${a}:left" "${b}:right" --auto-size
 
 # the payoff for an agent fleet: keep only the pane running the agent, whichever side it sits on.
 # `foreground`/`splitForeground` are argv ARRAYS (and null when the pane is at a bare prompt), so join
@@ -999,7 +1014,8 @@ command "Dashboard build hosts" ctrl+a>d /usr/local/bin/agtermctl dashboard "$WE
 ```
 
 `--mru` is mutually exclusive with explicit ids and `--close`, and errors with `no recent sessions` when
-the window has none. The 9-cell cap counts PANES (a split session is two cells), so a set whose panes
+the window, or the flagged view or workspace filter in effect, has no recent terminal session.
+The 9-cell cap counts PANES (a split session is two cells), so a set whose panes
 exceed 9 keeps the first 9 panes and the response reports the dropped-pane count; ids are deduped. The
 dashboard and terminal zoom are mutually exclusive (opening one closes the other). Opening/closing resizes
 each pane's pty to/from its cell, so a running program may redraw — view-only means no input, not no
@@ -1032,7 +1048,7 @@ jq -n '[
 ]' | agtermctl pick --prompt "Deploy target" --allow-custom
 ```
 
-Typing matches labels only, so consequence text in a subtitle cannot filter one row out and leave its riskier
+Typing matches labels, never subtitles, so consequence text in a subtitle cannot filter one row out and leave its riskier
 neighbour alone and preselected. An empty query keeps the order the items were supplied in, so the intended
 default can be listed first.
 
@@ -1121,7 +1137,7 @@ pane supplies the size, 80% cap, anchor, and 10% edge margin; `--sticky` drops t
 lifts the WIDTH cap to 100. A hidden pane keeps its HUD and shows it again
 when restored; closing the pane closes its HUD.
 
-`session hud update` repaints in place, no re-spawn and no blink, and it replaces the whole spec: `--detail`,
+`session hud update` repaints in place with no blink, and it replaces the whole spec: `--detail`,
 the spinner, `--text-color`, `--pane`, and `--pane-id` are dropped unless repeated. `--spinner-style bar|braille|circle|blocks|dot` picks the look and
 turns the spinner on by itself (`dot` blinks instead of animating, for a panel up for minutes), and an
 update may switch style mid-flight; `--spinner-style none` stops it, which is also what a read-back's
@@ -1199,6 +1215,7 @@ file is read once per command; nothing watches it, so push each change with an `
 agtermctl session go --to next            # step selection to the next session
 agtermctl session go --to next-attention  # jump to the next blocked/completed session (plus active when enabled)
 agtermctl session go --to 3               # select the third session in sidebar order
+agtermctl session go --to back            # the user's Back (Cmd-[); errors when history has nothing behind
 agtermctl workspace go --to next          # step a whole workspace, landing on its first session
 agtermctl workspace go --to prev          # wraps at both ends; no --target, it is relative
 w=$(agtermctl window new "scratch" --json | jq -r '.result.id')

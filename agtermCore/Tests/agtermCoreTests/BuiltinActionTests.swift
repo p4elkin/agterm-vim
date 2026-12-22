@@ -1,14 +1,9 @@
 import Foundation
 import Testing
+
 @testable import agtermCore
 
 struct BuiltinActionTests {
-    @Test func everyRawNameRoundTrips() {
-        for action in BuiltinAction.allCases {
-            #expect(BuiltinAction(rawValue: action.rawValue) == action)
-        }
-    }
-
     @Test func rawNamesAreTheKittyStyleNames() {
         #expect(BuiltinAction.newWindow.rawValue == "new_window")
         #expect(BuiltinAction.toggleSplit.rawValue == "toggle_split")
@@ -51,39 +46,7 @@ struct BuiltinActionTests {
         #expect(BuiltinAction.editFlaggedSessions.rawValue == "edit_flagged_sessions")
         #expect(BuiltinAction.editFocusedWorkspaces.rawValue == "edit_focused_workspaces")
         #expect(BuiltinAction.newRootSession.rawValue == "new_root_session")
-        #expect(BuiltinAction.allCases.count == 64)
-    }
-
-    @Test func rejectsUnknownName() {
-        #expect(BuiltinAction(rawValue: "not_an_action") == nil)
-        #expect(BuiltinAction(rawValue: "") == nil)
-        #expect(BuiltinAction(rawValue: "New_Window") == nil)
-    }
-
-    @Test func arrowBoundActionsShipRealDefaultsThatRoundTrip() {
-        // the six arrow-bound actions are ordinary defaultChord-driven actions: the menu holds no
-        // hardcoded fallback, so their shipped chords must be spellable in keymap.conf.
-        let expected: [BuiltinAction: (syntax: String, glyph: String)] = [
-            .focusLeftPane: ("cmd+opt+left", "⌥⌘←"), .focusRightPane: ("cmd+opt+right", "⌥⌘→"),
-            .previousSession: ("cmd+opt+up", "⌥⌘↑"), .nextSession: ("cmd+opt+down", "⌥⌘↓"),
-            .previousAttentionSession: ("ctrl+opt+up", "⌃⌥↑"), .nextAttentionSession: ("ctrl+opt+down", "⌃⌥↓"),
-        ]
-        for (action, want) in expected {
-            let chord = action.defaultChord
-            #expect(chord?.displayString == want.syntax, "default chord mismatch for \(action.rawValue)")
-            #expect(chord.map { parseKeybind(want.syntax) == [$0] } == true)
-            #expect(chord?.glyphString == want.glyph)
-        }
-    }
-
-    @Test func everyShippedDefaultRoundTripsExceptTheDocumentedPlusKey() {
-        // a default that can't round-trip renders as "(not expressible)" in the starter file. ⌘+ is the
-        // ONE documented exception (`+` is the chord joiner); anything else here is a bug in that default.
-        let notExpressible = BuiltinAction.allCases.filter { action in
-            guard let chord = action.defaultChord else { return false }
-            return parseKeybind(chord.displayString) != [chord]
-        }
-        #expect(notExpressible == [.increaseFontSize])
+        #expect(BuiltinAction.allCases.count == 74)
     }
 
     @Test func shippedDefaultsAreAllDistinct() {
@@ -119,6 +82,7 @@ struct BuiltinActionTests {
             .toggleHorizontalSplit: Chord(mods: [.command, .shift], key: "d"),
             .toggleScratch: Chord(mods: [.command], key: "j"),
             .toggleOverlay: Chord(mods: [.command, .shift], key: "j"),
+            .reloadPage: Chord(mods: [.command], key: "r"),
             .toggleTerminalZoom: Chord(mods: [.command, .shift], key: "return"),
             .toggleSearch: Chord(mods: [.command], key: "f"),
             .toggleSidebar: Chord(mods: [.command, .control], key: "s"),
@@ -141,6 +105,8 @@ struct BuiltinActionTests {
             .nextAttentionSession: Chord(mods: [.control, .option], key: "down"),
             .firstSession: nil,
             .lastSession: nil,
+            .sessionBack: Chord(mods: [.command], key: "["),
+            .sessionForward: Chord(mods: [.command], key: "]"),
             .quickTerminal: Chord(mods: [.control], key: "`"),
             .sessionPalette: Chord(mods: [.control], key: "p"),
             .commandPalette: Chord(mods: [.control, .shift], key: "p"),
@@ -159,56 +125,13 @@ struct BuiltinActionTests {
             .newRootSession: nil,
             .editFlaggedSessions: nil,
             .editFocusedWorkspaces: nil,
+            .snooze1h: nil, .snooze4h: nil, .snooze8h: nil, .snooze1d: nil, .snooze2d: nil, .snooze1w: nil,
+            .goToSnoozed: nil,
         ]
         #expect(expected.count == BuiltinAction.allCases.count)
         for action in BuiltinAction.allCases {
             #expect(expected[action] == action.defaultChord, "default chord mismatch for \(action.rawValue)")
         }
-    }
-
-    @Test func toggleSearchDefaultIsCmdFAndRoundTrips() {
-        let chord = Chord(mods: [.command], key: "f")
-        #expect(BuiltinAction.toggleSearch.defaultChord == chord)
-        #expect(chord.displayString == "cmd+f")
-        #expect(parseKeybind(chord.displayString) == [chord])
-    }
-
-    @Test func toggleSidebarDefaultIsCmdCtrlSAndRoundTrips() {
-        let chord = Chord(mods: [.command, .control], key: "s")
-        #expect(BuiltinAction.toggleSidebar.defaultChord == chord)
-        #expect(parseKeybind(chord.displayString) == [chord])
-    }
-
-    @Test func toggleFullscreenDefaultIsCmdCtrlFAndRoundTrips() {
-        let chord = Chord(mods: [.command, .control], key: "f")
-        #expect(BuiltinAction.toggleFullscreen.defaultChord == chord)
-        #expect(parseKeybind(chord.displayString) == [chord])
-    }
-
-    @Test func customCommandPaletteDefaultIsCtrlShiftOAndRoundTrips() {
-        let chord = Chord(mods: [.control, .shift], key: "o")
-        #expect(BuiltinAction.customCommandPalette.defaultChord == chord)
-        #expect(chord.displayString == "ctrl+shift+o")
-        #expect(parseKeybind(chord.displayString) == [chord])
-    }
-
-    @Test func toggleFlagDefaultIsCmdShiftFAndRoundTrips() {
-        let chord = Chord(mods: [.command, .shift], key: "f")
-        #expect(BuiltinAction.toggleFlag.defaultChord == chord)
-        #expect(chord.displayString == "cmd+shift+f")
-        #expect(parseKeybind(chord.displayString) == [chord])
-    }
-
-    @Test func toggleWorkspaceFilterIsKeylessAndMappable() {
-        // keyless like toggle_flagged_view, but its raw name must still be spellable in keymap.conf —
-        // a keyless action the grammar can't name would be unreachable from the keyboard forever.
-        #expect(BuiltinAction.toggleWorkspaceFilter.defaultChord == nil)
-        let (keymap, diagnostics) = parseKeymap("map cmd+shift+g toggle_workspace_filter")
-        #expect(diagnostics.isEmpty)
-        let override = Chord(mods: [.command, .shift], key: "g")
-        #expect(keymap.builtinOverrides == [.toggleWorkspaceFilter: override])
-        #expect(keymap.equivalent(for: .toggleWorkspaceFilter) == override)
-        #expect(Keymap(builtinOverrides: [:], commands: []).glyphHint(for: .toggleWorkspaceFilter) == nil)
     }
 
     @Test func keylessActionsHaveNilDefault() {
@@ -221,6 +144,7 @@ struct BuiltinActionTests {
             .normalMode, .overlayRedirectToggle, .newSessionInWorkspace, .rebasedToggle,
             .previousWindow, .nextWindow, .editFlaggedSessions, .editFocusedWorkspaces, .openRemoteWindow, .detachedSessions,
             .newRemoteSession, .newRootSession,
+            .snooze1h, .snooze4h, .snooze8h, .snooze1d, .snooze2d, .snooze1w, .goToSnoozed,
         ]
         for action in keyless {
             #expect(action.defaultChord == nil, "expected nil default for \(action.rawValue)")

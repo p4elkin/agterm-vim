@@ -43,7 +43,6 @@ final class BookmarkToastTests: XCTestCase {
         let owner = try XCTUnwrap(store.currentWorkspaceID)
         let session = try XCTUnwrap(store.addSession(toWorkspace: owner, cwd: NSHomeDirectory()))
         let turn = try XCTUnwrap(store.markTurn(session.id))
-        addTeardownBlock { try? FileManager.default.removeItem(atPath: ControlServer.bodyFile(for: session.id)) }
         return (store, session, turn)
     }
 

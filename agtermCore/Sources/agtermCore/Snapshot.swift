@@ -36,6 +36,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var flaggedOrder: [UUID]?
     /// catalogOperations is the operation table of the catalog this store serves, saved with it; nil before its first operation.
     public var catalogOperations: CatalogOperationTable?
+    /// sidebarPanel is the window's sidebar panel; nil when it has none.
+    public var sidebarPanel: SidebarPanelSnapshot?
 
     public init(version: Int = Snapshot.currentVersion, selectedSessionID: UUID? = nil,
                 workspaces: [WorkspaceSnapshot] = [], sidebarWidth: Double? = nil, sidebarVisible: Bool? = nil,
@@ -59,7 +61,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version, selectedSessionID, workspaces, sidebarWidth, sidebarVisible, sidebarMode
         case focusedWorkspaceIDs, focusEnabled, hideParked, parkedRevealedWorkspaceIDs, sessionRecency, flaggedOrder
-        case catalogOperations
+        case catalogOperations, sidebarPanel
     }
 
     /// The legacy single-workspace focus key from before the focus SET existed. Its own key type with no
@@ -97,6 +99,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         sidebarWidth = (try? c.decodeIfPresent(Double.self, forKey: .sidebarWidth)) ?? nil
         sidebarVisible = (try? c.decodeIfPresent(Bool.self, forKey: .sidebarVisible)) ?? nil
         sidebarMode = (try? c.decodeIfPresent(SidebarMode.self, forKey: .sidebarMode)) ?? nil
+        sidebarPanel = (try? c.decodeIfPresent(SidebarPanelSnapshot.self, forKey: .sidebarPanel)) ?? nil
         let legacyContainer = try decoder.container(keyedBy: LegacyCodingKeys.self)
         let legacyFocus = (try? legacyContainer.decodeIfPresent(UUID.self, forKey: .focusedWorkspaceID)) ?? nil
         // `Result` separates a FAILED decode from an absent key. `try?` cannot: SE-0230 flattens it, so
@@ -199,9 +202,8 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var context: String?
     /// The sidebar row's tint (`session.tint`); nil = none.
     public var tint: SidebarTint?
-    /// The main pane's foreground command (full argv) as of the last clean quit or the last
-    /// `restore.capture`, re-run on restore in `rerun` launch mode. nil at a shell prompt, or in another
-    /// mode, which gates every capture site.
+    /// The main pane's last captured foreground command (full argv), which the next launch runs again in `rerun`
+    /// mode, or in `live` when the pane's daemon is gone.
     public var foregroundCommand: [String]?
     /// The split (right) pane's foreground command (full argv), the split analogue of `foregroundCommand`.
     public var splitForegroundCommand: [String]?
@@ -223,7 +225,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var paneBackgrounds: PaneBackgrounds?
     /// The main pane's restore-command override (`session.restore`), winning over `foregroundCommand` and
     /// `initialCommand` on the next launch. Tri-state: nil = no override, `""` = a plain shell, a command =
-    /// that shell line. Sticky — unlike `foregroundCommand` it is not consumed, so it fires every restart.
+    /// that shell line. Sticky — unlike `foregroundCommand` it is not consumed, so it stays set until changed.
     public var restoreCommand: String?
     /// The split (right) pane's restore-command override, the split analogue of `restoreCommand`.
     public var splitRestoreCommand: String?
@@ -248,6 +250,11 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     /// leads are the attach nonces each Live pane's next attach reclaims from, by pane identity
     /// (`ZmxLeadBook.savedLead`); a pane that followed has none.
     public var leads: [UUID: String]?
+    /// snoozedUntil is the session's own snooze return time in epoch seconds; nil = not snoozed.
+    public var snoozedUntil: Double?
+    /// snoozeMode is the raw `SnoozeWakeMode` of that snooze; an unknown value restores as quiet.
+    public var snoozeMode: String?
+    var completion: CompletionSnapshot?
 
     public init(id: UUID, paneIdentity: UUID? = nil, splitPaneIdentity: UUID? = nil,
                 customName: String?, cwd: String, isSplit: Bool? = nil, hasSplit: Bool? = nil,
@@ -262,8 +269,11 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
                 mirrorsSession: OverlayMirrorSource? = nil, viewer: OverlayViewer? = nil,
                 context: String? = nil, lastSelectedAt: Double? = nil, tint: SidebarTint? = nil,
                 parentID: UUID? = nil, collapsed: Bool? = nil, page: PageSnapshot? = nil, ended: Bool? = nil,
-                scratchPaneIdentity: UUID? = nil, leads: [UUID: String]? = nil) {
+                scratchPaneIdentity: UUID? = nil, leads: [UUID: String]? = nil,
+                snoozedUntil: Double? = nil, snoozeMode: String? = nil) {
         self.id = id
+        self.snoozedUntil = snoozedUntil
+        self.snoozeMode = snoozeMode
         self.leads = leads
         self.scratchPaneIdentity = scratchPaneIdentity
         self.page = page
@@ -299,6 +309,11 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         self.tint = tint
     }
 
+    mutating func dropCapturedCommands() {
+        foregroundCommand = nil
+        splitForegroundCommand = nil
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, paneIdentity, splitPaneIdentity, customName, cwd, isSplit, hasSplit, splitAxis
         case fontSize, splitCwd, splitRatio, flagged, parked
@@ -306,7 +321,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         case splitInitialCommand, splitCommandWait, backgroundWatermark, paneBackgrounds
         case restoreCommand, splitRestoreCommand, mirrorsSession, viewer, context
         case lastSelectedAt, tint, parentID, collapsed, page, ended
-        case scratchPaneIdentity, leads
+        case scratchPaneIdentity, leads, snoozedUntil, snoozeMode, completion
     }
 
     /// Custom decode so every optional is LOSSY, matching `Snapshot.init(from:)`: an unknown
@@ -356,6 +371,9 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         ended = (try? c.decodeIfPresent(Bool.self, forKey: .ended)) ?? nil
         scratchPaneIdentity = (try? c.decodeIfPresent(UUID.self, forKey: .scratchPaneIdentity)) ?? nil
         leads = (try? c.decodeIfPresent([UUID: String].self, forKey: .leads)) ?? nil
+        snoozedUntil = (try? c.decodeIfPresent(Double.self, forKey: .snoozedUntil)) ?? nil
+        snoozeMode = (try? c.decodeIfPresent(String.self, forKey: .snoozeMode)) ?? nil
+        completion = (try? c.decodeIfPresent(CompletionSnapshot.self, forKey: .completion)) ?? nil
         // the only field checked for CONTENT, not just type: a hand-edited context carrying a newline or
         // 300 bytes would otherwise reach the title bar and the JSON read-back intact.
         let storedContext = (try? c.decodeIfPresent(String.self, forKey: .context)) ?? nil
@@ -367,12 +385,13 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// PageSnapshot is a page row's saved page: the file or URL it shows and the options it was opened with, the
-/// only two sources a page row holds, or the unreadable marker of a saved one this build could not use.
+/// PageSnapshot is a page row's saved page: the file, URL or markdown file it shows and the options it was opened
+/// with, or the unreadable marker of a saved one this build could not use.
 public struct PageSnapshot: Codable, Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         case file(path: String, grantRoot: String?)
         case url(URL)
+        case markdown(path: String)
         case unreadable(String)
     }
 
@@ -406,8 +425,9 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
         switch overlay.source {
         case .file(let path, let grantRoot): source = .file(path: path, grantRoot: grantRoot)
         case .url(let url): source = .url(url)
+        case .markdown(let path): source = .markdown(path: path)
         case .unreadable(let reason): source = .unreadable(reason)
-        case .replica, .image, .markdown, .text, .document, .pdf: return nil
+        case .replica, .image, .text, .document, .pdf: return nil
         }
         javascript = overlay.javascript
         acceptFiles = overlay.acceptFiles
@@ -421,13 +441,18 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
     /// makeOverlay builds the page under a fresh page id; an unreadable one starts failed with its reason.
     public func makeOverlay() -> HtmlOverlay {
         let html: HtmlSource
+        var links: MarkdownLinkGrant?
         switch source {
         case .file(let path, let grantRoot): html = .file(path: path, grantRoot: grantRoot)
         case .url(let url): html = .url(url)
+        case .markdown(let path):
+            html = .markdown(path: path)
+            // reopening a saved path follows its current symlink target
+            links = navigation ? MarkdownPage.linkGrant(for: path) : nil
         case .unreadable(let reason): html = .unreadable(reason: reason)
         }
         var overlay = HtmlOverlay(source: html, navigation: navigation, javascript: javascript, acceptFiles: acceptFiles,
-                                  chromeless: chromeless, persistent: persistent, browse: browse)
+                                  chromeless: chromeless, persistent: persistent, browse: browse, markdownLinks: links)
         if case .unreadable(let reason) = source {
             overlay.loadState = .failed
             overlay.loadError = reason
@@ -436,7 +461,7 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case file, grantRoot, url, unreadable, javascript, acceptFiles, navigation, chromeless, persistent, browse, backgroundColor
+        case file, grantRoot, url, markdown, unreadable, javascript, acceptFiles, navigation, chromeless, persistent, browse, backgroundColor
     }
 
     // the source is strict and throws on a descriptor naming neither a file nor a web URL, which
@@ -447,6 +472,8 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
             source = .unreadable(reason)
         } else if let path = try c.decodeIfPresent(String.self, forKey: .file) {
             source = .file(path: path, grantRoot: (try? c.decodeIfPresent(String.self, forKey: .grantRoot)) ?? nil)
+        } else if let path = try c.decodeIfPresent(String.self, forKey: .markdown) {
+            source = .markdown(path: path)
         } else if let url = HtmlSource.webURL(try c.decode(String.self, forKey: .url)) {
             source = .url(url)
         } else {
@@ -470,6 +497,8 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
             try c.encodeIfPresent(grantRoot, forKey: .grantRoot)
         case .url(let url):
             try c.encode(url.absoluteString, forKey: .url)
+        case .markdown(let path):
+            try c.encode(path, forKey: .markdown)
         case .unreadable(let reason):
             try c.encode(reason, forKey: .unreadable)
         }

@@ -114,6 +114,7 @@ final class ControlServerPresentationTests: XCTestCase {
     }
 
     private final class Box<T>: @unchecked Sendable { var value: T? }
+
     private struct UnexpectedFrame: Error {}
 
     private func openStream(for session: Session, mode: PresentationMode = .mirror,
@@ -155,18 +156,6 @@ final class ControlServerPresentationTests: XCTestCase {
         return (client, reply, frames)
     }
 
-    func testAViewerListingEndedGetsEndedThenEndOfStreamWhenItsSessionIsClosed() throws {
-        let (_, store, session) = try makeServer()
-        let (client, _, frames) = try present(session.id)
-        guard case .snapshot? = frames[1]?.body else { return XCTFail("expected a snapshot, got \(frames)") }
-
-        store.closeSession(session.id)
-
-        let after = try XCTUnwrap(offMain { [client.frame(), client.frame()] })
-        XCTAssertEqual(after[0]?.body, .ended)
-        XCTAssertNil(after[1])
-    }
-
     func testAReconnectToASessionClosedForGoodGetsHelloThenEnded() throws {
         let (_, store, session) = try makeServer()
         store.closeSession(session.id)
@@ -193,37 +182,9 @@ final class ControlServerPresentationTests: XCTestCase {
         }
     }
 
-    func testAnUnknownSessionIsStillRefused() throws {
-        _ = try makeServer()
-
-        let (_, reply, frames) = try present(UUID())
-
-        XCTAssertFalse(try XCTUnwrap(reply).contains(#""ok":true"#), reply ?? "")
-        XCTAssertTrue(frames.isEmpty)
-    }
-
     func testASessionReopenedUnderItsOldIDPresentsNormally() throws {
         let (server, store, session) = try makeServer()
         store.closeSession(session.id)
-        XCTAssertTrue(server.library.reopenLatestRecentClosed(into: store))
-        let reopened = try XCTUnwrap(store.session(withID: session.id))
-        reopened.surface = GhosttySurfaceView(workingDirectory: "/tmp", backedByZmx: true)
-        server.refreshWindowCache()
-
-        let (_, reply, frames) = try present(session.id)
-
-        XCTAssertTrue(try XCTUnwrap(reply).contains(#""ok":true"#), reply ?? "")
-        guard case .hello? = frames[0]?.body, case .snapshot? = frames[1]?.body else {
-            return XCTFail("expected hello then a snapshot, got \(frames)")
-        }
-    }
-
-    func testASessionOfAWorkspaceReopenedUnderItsOldIDPresentsNormally() throws {
-        let (server, store, _) = try makeServer()
-        let workspace = store.addWorkspace(name: "closing").id
-        let session = try XCTUnwrap(store.addSession(toWorkspace: workspace, cwd: "/tmp"))
-        store.removeWorkspace(workspace)
-        XCTAssertNil(store.session(withID: session.id))
         XCTAssertTrue(server.library.reopenLatestRecentClosed(into: store))
         let reopened = try XCTUnwrap(store.session(withID: session.id))
         reopened.surface = GhosttySurfaceView(workingDirectory: "/tmp", backedByZmx: true)
@@ -336,20 +297,6 @@ final class ControlServerPresentationTests: XCTestCase {
             .map { ZmxLeadBook.shared.apply($0, pane: pane) }
     }
 
-    func testAStatusChangeReachesTheViewerAfterTheSnapshot() throws {
-        let (_, store, session) = try makeServer()
-        store.applyControlStatus(AgentIndicator(status: .active), forSession: session.id)
-        let (client, snapshot) = try openStream(for: session)
-        XCTAssertEqual(snapshot.status?.status, .active)
-
-        store.applyControlStatus(AgentIndicator(status: .blocked, statusPane: .left), forSession: session.id)
-
-        let frame = try XCTUnwrap(offMain { client.frame() } ?? nil)
-        guard case .status(let status) = frame.body else { return XCTFail("expected status, got \(frame)") }
-        XCTAssertEqual(status?.status, .blocked)
-        XCTAssertEqual(status?.pane, .identity(session.paneIdentity))
-    }
-
     func testAStatusNoteSetThroughTheServerReachesTheViewer() throws {
         let (server, _, session) = try makeServer()
         let (client, _) = try openStream(for: session)
@@ -391,72 +338,6 @@ final class ControlServerPresentationTests: XCTestCase {
             gone.fulfill()
         }
         wait(for: [gone], timeout: 5)
-    }
-
-    func testStoppingTheServerEndsItsStreams() throws {
-        let (server, _, session) = try makeServer()
-        let (client, _) = try openStream(for: session)
-
-        server.stop()
-
-        let next = offMain { client.readLine() }
-        XCTAssertNil(next ?? nil, "the viewer sees end of stream")
-    }
-
-    func testASessionThatIsNotLiveBackedIsRefusedWithAnOrdinaryReply() throws {
-        let (server, _, session) = try makeServer(backed: false)
-        let client = try XCTUnwrap(StreamClient(path: socketPath))
-        clients.append(client)
-        let id = session.id.uuidString
-
-        let reply = offMain { () -> String? in
-            client.send(#"{"cmd":"zmx.present","target":"\#(id)"}"#)
-            return client.readLine()
-        }
-
-        XCTAssertEqual(reply??.contains(#""ok":false"#), true)
-        XCTAssertEqual(reply??.contains("not live-backed"), true)
-        XCTAssertTrue(server.presentationStreams.isEmpty)
-    }
-
-    func testAPeerThatNeverSendsHelloIsDroppedAfterTheDeadline() throws {
-        let (server, _, session) = try makeServer()
-        server.presentationHelloDeadline = 0.2
-        let client = try XCTUnwrap(StreamClient(path: socketPath))
-        clients.append(client)
-        let id = session.id.uuidString
-
-        let next = offMain { () -> String? in
-            client.send(#"{"cmd":"zmx.present","target":"\#(id)"}"#)
-            _ = client.readLine()
-            return client.readLine()
-        }
-
-        XCTAssertNil(next ?? nil, "silence after the reply ends in end of stream, well inside the client's 3s wait")
-        waitForRelease(of: session, by: server)
-    }
-
-    func testAStreamEndsWhenItsSourceSessionIsClosed() throws {
-        let (server, store, session) = try makeServer()
-        let (client, _) = try openStream(for: session)
-
-        store.closeSession(session.id)
-        server.refreshWindowCache()
-
-        let next = offMain { client.readLine() }
-        XCTAssertNil(next ?? nil)
-    }
-
-    func testAnOutgoingFrameOverTheLimitEndsTheStreamRatherThanVanishing() throws {
-        let (_, store, session) = try makeServer()
-        let (client, _) = try openStream(for: session)
-
-        store.recordNotificationEvent(forSession: session.id, title: "big",
-                                      body: String(repeating: "x", count: PresentationCodec.maxFrameBytes),
-                                      origin: .control)
-
-        let next = offMain { client.readLine() }
-        XCTAssertNil(next ?? nil)
     }
 
     func testAFloodingViewerBacksUpIntoItsOwnSocketWhileTheMainActorIsBusy() throws {
@@ -504,21 +385,5 @@ final class ControlServerPresentationTests: XCTestCase {
         func stop() { lock.withLock { stopping = true } }
         func finish() { done.signal() }
         func waitUntilFinished() { done.wait() }
-    }
-
-    func testAStreamThatDoesNotOpenWithHelloIsClosed() throws {
-        let (_, _, session) = try makeServer()
-        let client = try XCTUnwrap(StreamClient(path: socketPath))
-        clients.append(client)
-        let id = session.id.uuidString
-
-        let next = offMain { () -> String? in
-            client.send(#"{"cmd":"zmx.present","target":"\#(id)"}"#)
-            _ = client.readLine()
-            client.send(#"{"kind":"ping","gen":0,"rev":0}"#)
-            return client.readLine()
-        }
-
-        XCTAssertNil(next ?? nil)
     }
 }

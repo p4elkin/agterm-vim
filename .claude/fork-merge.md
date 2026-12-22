@@ -187,9 +187,9 @@ that was fixed, failing to compile on `std.ArrayList` initialization — `= .{}`
 - Sleeping remote rows and the host ssh pools ([[control-api]], Sleeping remote rows) hook into these upstream files:
   - `WindowContentView+Zoom.swift`: `deckHostsSurface` hosts no pane of an asleep row; without that line the
     pane mounts on a stale attach line, or on none, which is a local shell.
-  - `Session.swift`: `asleep`, `sleepRefusal`, and `rightPaneExists` in `activeSurface`, `focusedPane`,
-    `focusedCwd` and the focused title; its other readers are in `AppStore+Panes`, `AppStore+RemoteLayout`,
-    `agtermApp+RemoteLayout`, `AppActions+Focus`, `CustomCommandRunner` and `WindowContentView+Detail`.
+  - `Session.swift`: `asleep`, `sleepRefusal`, and `rightPaneExists` in `focusedCwd` and the focused title; its other
+    readers are `PtyWake`, `agtermApp+RemoteSleep` and `CustomCommandRunner`. `focusedPane` and `activeSurface`
+    are upstream's and test `hasSplit`.
   - `AppStore.swift`: the `selectedSessionID` wake, the `sshHostPools` / `onRowWake` parameters and the
     `controlTree` fields; `AppStore+SidebarSelection.swift`: the `preservingSelection` wake.
   - `AppStore+AttachedRestore.swift`, `AppStore+Snapshot.swift`: `placingAttached` restores asleep, `attachLine`

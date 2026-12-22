@@ -9,7 +9,7 @@ private let logger = Logger(subsystem: "com.umputun.agterm", category: "Settings
 /// (font/theme/cursor + window translucency + mute), Interface (per-element title-bar and sidebar chrome
 /// visibility), Notifications (banner / badge / attention toggles), Agent Status (sidebar glyph colors and
 /// shapes + blocked sound + auto-follow), Key Mapping (config directory + keymap diagnostics + Reload), and
-/// Phones (the phone keys in `~/.ssh/authorized_keys`).
+/// Phones (paired phones and the inactivity timer).
 /// Throughout, a control's binding maps its DEFAULT value back to nil so `settings.json` stays minimal.
 struct SettingsView: View {
     let model: SettingsModel
@@ -39,7 +39,7 @@ struct SettingsView: View {
             KeyMappingSettingsView(model: model)
                 .tabItem { Label("Key Mapping", systemImage: "keyboard") }
                 .tag(Tab.keyMapping)
-            PhonesSettingsView()
+            PhonesSettingsView(model: model)
                 .tabItem { Label("Phones", systemImage: "iphone") }
                 .tag(Tab.phones)
         }
@@ -113,11 +113,22 @@ private struct NewSessionHostField: View {
 }
 
 /// General tab: Mouse (scroll speed, right-click-pastes, link opening, workspace-row click) and Sessions
-/// (new-session directory, restore mode, the remote-row sleep delay, the flagged view layout, here because the Interface tab is full,
-/// and the inherit-global-ghostty-config toggle, here because a section of its own made the tab scroll);
+/// (new-session directory, restore mode, the remote-row sleep delay, the flagged view layout and quick terminal
+/// size, here because the Interface tab is full, and the inherit-global-ghostty-config toggle, here because a
+/// section of its own made the tab scroll);
 /// visual and notification settings have their own tabs.
 private struct GeneralSettingsView: View {
     let model: SettingsModel
+
+    private var closeSessionHelp: String {
+        let keys = model.keymap.glyphHint(for: .closeSession).map { "\($0), " } ?? ""
+        return "Ask first when \(keys)the menu or the sidebar closes a session. agtermctl never asks"
+    }
+
+    private var undoCloseHelp: String {
+        let keys = model.keymap.glyphHint(for: .undoClose) ?? "Reopen Closed Item"
+        return "Keep a closed session or workspace a few seconds so \(keys) brings it back. Off closes at once, still listed in Open Recent"
+    }
 
     var body: some View {
         Form {
@@ -196,7 +207,7 @@ private struct GeneralSettingsView: View {
                     SettingHint(reason)
                 }
                 Toggle(isOn: confirmCloseSession) {
-                    Text("Confirm before closing a session").help("Ask first when ⌘W, the menu or a sidebar row closes a session. agtermctl never asks")
+                    Text("Confirm before closing a session").help(closeSessionHelp)
                 }
                 .accessibilityIdentifier("settings-confirm-close-session")
                 Toggle(isOn: confirmQuit) {
@@ -205,7 +216,7 @@ private struct GeneralSettingsView: View {
                 .accessibilityIdentifier("settings-confirm-quit")
                 Toggle(isOn: closeGraceUndoEnabled) {
                     Text("Allow undo after closing sessions and workspaces")
-                        .help("Keep a closed session or workspace a few seconds so ⌘Z brings it back. Off closes at once, still listed in Open Recent")
+                        .help(undoCloseHelp)
                 }
                 .accessibilityIdentifier("settings-close-grace-undo")
                 Picker(selection: flaggedViewLayout) {
@@ -216,6 +227,15 @@ private struct GeneralSettingsView: View {
                     Text("Flagged view layout").help("How the flagged view lists sessions in every window: with workspace names, names only, or as a workspace tree")
                 }
                 .accessibilityIdentifier("settings-flagged-view-layout")
+                Picker(selection: quickTerminalSizePercent) {
+                    Text("Default").tag(Int?.none)
+                    ForEach(QuickTerminalMetrics.sizePercentChoices, id: \.self) { percent in
+                        Text("\(percent)% of screen").tag(Int?.some(percent))
+                    }
+                } label: {
+                    Text("Quick terminal size").help("The quick terminal's share of the screen. Default is 90% up to a comfortable maximum")
+                }
+                .accessibilityIdentifier("settings-quick-terminal-size")
                 TextField("Sleep hidden remote rows after (min, 0 = never)", value: remoteSleepAfterMinutes, format: .number)
                     .accessibilityIdentifier("settings-remote-sleep-after")
                 TextField("IDE app", text: Binding(get: { model.settings.effectiveRebasedAppPath },
@@ -275,6 +295,12 @@ private struct GeneralSettingsView: View {
                 set: { model.setLinkOpenMode($0) })
     }
 
+    /// The quick-terminal panel's share of the screen; nil is the built-in size, not a percentage.
+    private var quickTerminalSizePercent: Binding<Int?> {
+        Binding(get: { model.settings.effectiveQuickTerminalSizePercent },
+                set: { model.setQuickTerminalSizePercent($0) })
+    }
+
     private var flaggedViewLayout: Binding<FlaggedViewLayout> {
         Binding(get: { model.settings.effectiveFlaggedViewLayout },
                 set: { model.setFlaggedViewLayout($0) })
@@ -325,8 +351,7 @@ private struct GeneralSettingsView: View {
 }
 
 /// Interface tab: per-element title-bar and sidebar chrome visibility, grouped by surface, two toggles per
-/// row so the tab keeps fitting the fixed 540×750 window as the element set grows, plus the quick terminal's
-/// panel size — that panel belongs to no window, so it is not a Window setting. A toggle off adds the
+/// row so the tab keeps fitting the fixed 540×750 window as the element set grows. A toggle off adds the
 /// element to `AppSettings.hiddenInterfaceElements`, a `hiddenByDefault` one toggled on to
 /// `shownInterfaceElements`, and both live-apply — title-bar and footer elements re-gate in open windows on
 /// `.agtermAppearanceChanged`, the add-session "+" on hover.
@@ -338,7 +363,7 @@ private struct InterfaceSettingsView: View {
             twoColumnSection("Title Bar", elements: InterfaceElement.settingsOrder(in: .titleBar), fill: { Spacer() },
                              trailing: { EmptyView() })
             // the multi-window toggle takes the half-cell the odd sidebar element count leaves, so no row is
-            // half empty; the tab is full at 540x750, and another row would push the quick-terminal Size off.
+            // half empty; the tab is full at 540x750.
             twoColumnSection("Sidebar", elements: InterfaceElement.settingsOrder(in: .sidebar),
                              fill: {
                 Toggle(isOn: autoHideSidebarInactiveWindows) {
@@ -350,17 +375,6 @@ private struct InterfaceSettingsView: View {
                 .accessibilityLabel("Active window only")
                 .accessibilityIdentifier("settings-auto-hide-inactive-sidebars")
             }, trailing: { sessionInfoPicker })
-            Section("Quick Terminal") {
-                Picker(selection: quickTerminalSizePercent) {
-                    Text("Default").tag(Int?.none)
-                    ForEach(QuickTerminalMetrics.sizePercentChoices, id: \.self) { percent in
-                        Text("\(percent)% of screen").tag(Int?.some(percent))
-                    }
-                } label: {
-                    Text("Size").help("The quick terminal's share of the screen. Default is 90% up to a comfortable maximum")
-                }
-                .accessibilityIdentifier("settings-quick-terminal-size")
-            }
         }
         .formStyle(.grouped)
         .padding()
@@ -370,12 +384,6 @@ private struct InterfaceSettingsView: View {
     private var autoHideSidebarInactiveWindows: Binding<Bool> {
         Binding(get: { model.settings.autoHideSidebarInactiveWindows ?? false },
                 set: { model.setAutoHideSidebarInactiveWindows($0 ? true : nil) })
-    }
-
-    /// The quick-terminal panel's share of the screen; nil is the built-in size, not a percentage.
-    private var quickTerminalSizePercent: Binding<Int?> {
-        Binding(get: { model.settings.effectiveQuickTerminalSizePercent },
-                set: { model.setQuickTerminalSizePercent($0) })
     }
 
     /// twoColumnSection lays toggles out TWO per row, each filling half the row around a centered `Divider` so
@@ -488,10 +496,23 @@ private struct NotificationsSettingsView: View {
                     Text("Show attention indicator").help("A title-bar bell for every window: dimmed when nothing needs you, amber when a session is blocked")
                 }
                 .accessibilityIdentifier("settings-attention-button")
+
+                Picker(selection: snoozeWakeMode) {
+                    Text("Stay quiet").tag(SnoozeWakeMode.quiet)
+                    Text("Show while blocked").tag(SnoozeWakeMode.whileBlocked)
+                    Text("Wake when blocked").tag(SnoozeWakeMode.onBlocked)
+                } label: {
+                    Text("Snoozed sessions").help("What a snoozed session does when it is blocked or asks a question. Applies to new snoozes")
+                }
+                .accessibilityIdentifier("settings-snooze-wake-mode")
             }
         }
         .formStyle(.grouped)
         .padding()
+    }
+
+    private var snoozeWakeMode: Binding<SnoozeWakeMode> {
+        Binding(get: { model.settings.effectiveSnoozeWakeMode }, set: { model.setSnoozeWakeMode($0) })
     }
 
     /// Default ON.
@@ -551,6 +572,12 @@ private struct AgentStatusSettingsView: View {
 
     let model: SettingsModel
 
+    private var attentionKeys: String {
+        let previous = model.keymap.glyphHint(for: .previousAttentionSession) ?? "Previous Attention Session"
+        let next = model.keymap.glyphHint(for: .nextAttentionSession) ?? "Next Attention Session"
+        return "\(previous) and \(next)"
+    }
+
     var body: some View {
         Form {
             Section("Colors and Shapes") {
@@ -584,11 +611,11 @@ private struct AgentStatusSettingsView: View {
 
             Section("Navigation") {
                 Toggle(isOn: attentionIncludesActive) {
-                    Text("Attention navigation includes active sessions").help("⌃⌥↑ and ⌃⌥↓ also stop on sessions whose agent is still working")
+                    Text("Attention navigation includes active sessions").help("\(attentionKeys) also stop on sessions whose agent is still working")
                 }
                 .accessibilityIdentifier("settings-attention-includes-active")
                 Toggle(isOn: attentionNavigationAcrossWindows) {
-                    Text("Attention navigation crosses windows").help("⌃⌥↑ and ⌃⌥↓ walk every open window, raising the one they land in")
+                    Text("Attention navigation crosses windows").help("\(attentionKeys) walk every open window, raising the one they land in")
                 }
                 .accessibilityIdentifier("settings-attention-across-windows")
                 Picker(selection: autoFollowAttention) {
@@ -653,17 +680,8 @@ private struct AgentStatusSettingsView: View {
     // binds to the resolved color (the user's hex or the system default); a pick stores the sRGB hex, and
     // "Reset to defaults" clears it back to nil, the system color.
     private func statusColor(for status: AgentStatus) -> Binding<Color> {
-        Binding(get: { Color(nsColor: NSColor(agtermHex: storedColorHex(for: status)) ?? Self.defaultColor(for: status)) },
+        Binding(get: { Color(nsColor: NSColor(agtermHex: model.settings.statusColorHex(for: status)) ?? Self.defaultColor(for: status)) },
                 set: { setColorHex(NSColor($0).agtermHexString, for: status) })
-    }
-
-    private func storedColorHex(for status: AgentStatus) -> String? {
-        switch status {
-        case .active: return model.settings.activeStatusColorHex
-        case .blocked: return model.settings.blockedStatusColorHex
-        case .completed: return model.settings.completedStatusColorHex
-        case .idle: return nil
-        }
     }
 
     private static func defaultColor(for status: AgentStatus) -> NSColor {

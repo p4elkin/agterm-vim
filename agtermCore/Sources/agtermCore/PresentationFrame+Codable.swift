@@ -3,7 +3,7 @@ import Foundation
 extension PresentationFrame: Codable {
     private enum CodingKeys: String, CodingKey {
         case kind, gen, rev, hello, snapshot, status, context, info, layout, hud, notify, message, mail, companions, progress, sound, ask, pick, overlay,
-             page, respawn, link, pending, lead, name, forward, devices, view, held, handback
+             page, respawn, link, pending, lead, name, forward, devices, view, held, handback, rename, appearance, statusSince
     }
 
     public init(from decoder: Decoder) throws {
@@ -16,7 +16,9 @@ extension PresentationFrame: Codable {
         case "ping": body = .ping
         case "ack": body = .ack
         case "snapshot": body = .snapshot(try container.decode(PresentationSnapshot.self, forKey: .snapshot))
-        case "status": body = .status(try container.decodeIfPresent(PresentationStatus.self, forKey: .status))
+        case "status":
+            body = .status(try container.decodeIfPresent(PresentationStatus.self, forKey: .status))
+            statusSince = try container.decodeIfPresent(Double.self, forKey: .statusSince)
         case "context": body = .context(try container.decodeIfPresent(String.self, forKey: .context))
         case "info": body = .info(try container.decodeIfPresent(PresentationInfo.self, forKey: .info))
         case "layout": body = .layout((try? container.decode(PresentationLayout.self, forKey: .layout)) ?? .invalid)
@@ -68,11 +70,13 @@ extension PresentationFrame: Codable {
         case "pending.chunk": body = .pendingChunk(try container.decode(PresentationPendingChunk.self, forKey: .pending))
         case "pending.commit": body = .pendingCommit
         case "seen": body = .seen
-        case "name": body = .name(try container.decodeIfPresent(String.self, forKey: .name))
-        case "rename": body = .rename(try container.decodeIfPresent(String.self, forKey: .name))
         case "presenter.take": body = .presenterTake
         case "control.forward": body = .controlForward(try container.decode(PresentationForward.self, forKey: .forward))
         case "control.forwarded": body = .controlForwarded(try container.decode(PresentationForwarded.self, forKey: .forward))
+        case "name": body = .name(try container.decode(String.self, forKey: .name))
+        case "appearance": body = .appearance(try container.decode(PresentationAppearance.self, forKey: .appearance))
+        case "rename": body = .rename(try container.decode(PresentationRename.self, forKey: .rename))
+        case "rename.result": body = .renameResult(try container.decode(PresentationRenameResult.self, forKey: .rename))
         default: body = .unknown(kind)
         }
     }
@@ -85,7 +89,9 @@ extension PresentationFrame: Codable {
         switch body {
         case .hello(let hello): try container.encode(hello, forKey: .hello)
         case .snapshot(let snapshot): try container.encode(snapshot, forKey: .snapshot)
-        case .status(let status): try container.encodeIfPresent(status, forKey: .status)
+        case .status(let status):
+            try container.encodeIfPresent(status, forKey: .status)
+            try container.encodeIfPresent(statusSince, forKey: .statusSince)
         case .context(let context): try container.encodeIfPresent(context, forKey: .context)
         case .info(let info): try container.encodeIfPresent(info, forKey: .info)
         case .layout(let layout): try container.encode(layout, forKey: .layout)
@@ -122,12 +128,15 @@ extension PresentationFrame: Codable {
         case .statusSeen(let seen): try container.encode(seen, forKey: .status)
         case .pendingChunk(let chunk): try container.encode(chunk, forKey: .pending)
         case .leadReport(let report): try container.encode(report, forKey: .lead)
-        case .name(let name), .rename(let name): try container.encodeIfPresent(name, forKey: .name)
         case .controlForward(let forward): try container.encode(forward, forKey: .forward)
         case .controlForwarded(let forwarded): try container.encode(forwarded, forKey: .forward)
         case .viewReport(let report): try container.encode(report, forKey: .view)
         case .heldPanes(let held): try container.encode(held, forKey: .held)
         case .handBack(let ref): try container.encode(ref, forKey: .handback)
+        case .name(let name): try container.encode(name, forKey: .name)
+        case .appearance(let appearance): try container.encode(appearance, forKey: .appearance)
+        case .rename(let rename): try container.encode(rename, forKey: .rename)
+        case .renameResult(let result): try container.encode(result, forKey: .rename)
         case .ping, .ack, .seen, .presenterAcquire, .presenterTake, .presenterGranted, .presenterRefused, .presenterVacant, .ended,
              .unknown, .pendingCommit:
             break

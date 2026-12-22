@@ -277,22 +277,23 @@ final class RemoteRowRestoreTests: XCTestCase {
 
         let row = try XCTUnwrap(remoteRows(store).first)
         XCTAssertEqual(row.customName, "build")
-        XCTAssertEqual(row.remotePresentation?.namePending, false)
         ZmxLeadBook.shared.forget(pane: row.paneIdentity)
     }
 
-    func testASavedNameAndAPendingRenameComeBack() throws {
+    func testASavedOriginNameComesBackAndStillFollowsTheOrigin() throws {
         let store = try XCTUnwrap(library.activeStore)
         let window = try XCTUnwrap(library.activeWindowID)
         let workspace = try XCTUnwrap(store.currentWorkspaceID)
         var record = try record(window: window, workspace: workspace, position: 0)
-        record.name = RemoteRowBook.Record.Name(value: "labels preservation", pending: true)
+        record.name = RemoteRowBook.Record.Name(value: "labels preservation")
 
         server.restoreRemoteRows([record], windowID: window, store: store)
 
         let row = try XCTUnwrap(remoteRows(store).first)
-        XCTAssertEqual(row.customName, "labels preservation")
-        XCTAssertEqual(row.remotePresentation?.namePending, true)
+        XCTAssertNil(row.customName)
+        XCTAssertEqual(row.displayName, "labels preservation")
+        store.applyRemoteName("renamed there", forSession: row.id)
+        XCTAssertEqual(row.displayName, "renamed there")
         XCTAssertEqual(row.remotePresentation?.binding.origin?.sessionName, "build")
         ZmxLeadBook.shared.forget(pane: row.paneIdentity)
     }
@@ -302,7 +303,7 @@ final class RemoteRowRestoreTests: XCTestCase {
         let window = try XCTUnwrap(library.activeWindowID)
         let workspace = try XCTUnwrap(store.currentWorkspaceID)
         var record = try record(window: window, workspace: workspace, position: 0)
-        record.name = RemoteRowBook.Record.Name(value: nil, pending: false)
+        record.name = RemoteRowBook.Record.Name(value: nil)
 
         server.restoreRemoteRows([record], windowID: window, store: store)
 

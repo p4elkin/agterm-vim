@@ -72,9 +72,13 @@ public struct PresentationStatus: Codable, Equatable, Sendable {
     public var autoReset: Bool?
     /// activePanes lists the panes still reporting work, empty when none; absent from an older origin.
     public var activePanes: [PresentationPane]?
+    /// restored is true for a completion the origin restored at launch and has not rewritten since, which a viewer
+    /// shows without a status event; absent from an older origin.
+    public var restored: Bool?
 
     public init(status: AgentStatus, blink: Bool, color: String?, shape: StatusShape?, pane: PresentationPane?,
-                changedAt: Double?, note: String? = nil, autoReset: Bool? = nil, activePanes: [PresentationPane]? = nil) {
+                changedAt: Double?, note: String? = nil, autoReset: Bool? = nil, activePanes: [PresentationPane]? = nil,
+                restored: Bool? = nil) {
         self.status = status
         self.blink = blink
         self.color = color
@@ -84,6 +88,7 @@ public struct PresentationStatus: Codable, Equatable, Sendable {
         self.note = note
         self.autoReset = autoReset
         self.activePanes = activePanes
+        self.restored = restored
     }
 }
 
@@ -175,7 +180,6 @@ public struct PresentationSound: Codable, Equatable, Sendable {
     public var name: String?
 
     public init(name: String?) {
-        self.name = name
     }
 }
 
@@ -404,9 +408,12 @@ public struct PresentationLeadReport: Codable, Equatable, Sendable {
 /// replaces the last, and the origin forgets one older than `PresentationHub.viewLife`.
 public struct PresentationViewReport: Codable, Equatable, Sendable {
     public var panes: [UUID]
+    /// inUse is whether the viewer's Mac is in use at all, whatever it shows; nil from a viewer that does not say.
+    public var inUse: Bool?
 
-    public init(panes: [UUID]) {
+    public init(panes: [UUID], inUse: Bool? = nil) {
         self.panes = panes
+        self.inUse = inUse
     }
 }
 
@@ -483,9 +490,6 @@ public struct PresentationSnapshot: Codable, Equatable, Sendable {
     public var hud: PresentationHud?
     public var context: String?
     public var layout: PresentationLayout?
-    /// The origin's custom name, nil when it has none. Read only from an origin whose hello listed `name`:
-    /// an older one sends no key, which would otherwise read as a cleared name.
-    public var name: String?
     /// respawns is nil from an origin that predates parent respawn.
     public var respawns: PresentationRespawns?
     /// info is nil from an origin that predates the info line, or with no local line set.
@@ -502,11 +506,19 @@ public struct PresentationSnapshot: Codable, Equatable, Sendable {
     public var leadDevices: PresentationLeadDevices?
     /// heldPanes is nil when no question is held in the session, and for a viewer not listing the kind.
     public var heldPanes: PresentationHeldPanes?
+    /// name is the session's manual name, `""` when it has none; nil from an origin that predates mirrored names.
+    public var name: String?
+    /// appearance is the origin's terminal look; nil from an origin that sends none and for a viewer not listing the kind.
+    public var appearance: PresentationAppearance?
+    /// statusSince is when the origin's status last changed, idle included, in epoch seconds; nil from an origin that
+    /// predates it or has no stamp.
+    public var statusSince: Double?
 
     public init(status: PresentationStatus?, hud: PresentationHud?, context: String? = nil, layout: PresentationLayout? = nil,
-                name: String? = nil, respawns: PresentationRespawns? = nil, info: PresentationInfo? = nil,
-                mail: PresentationMail? = nil, companions: PresentationCompanions? = nil, progress: [PresentationProgress]? = nil,
-                leadDevices: PresentationLeadDevices? = nil, heldPanes: PresentationHeldPanes? = nil) {
+                respawns: PresentationRespawns? = nil, info: PresentationInfo? = nil, mail: PresentationMail? = nil,
+                companions: PresentationCompanions? = nil, progress: [PresentationProgress]? = nil,
+                leadDevices: PresentationLeadDevices? = nil, heldPanes: PresentationHeldPanes? = nil, name: String? = nil,
+                appearance: PresentationAppearance? = nil, statusSince: Double? = nil) {
         self.status = status
         self.hud = hud
         self.context = context
@@ -519,6 +531,73 @@ public struct PresentationSnapshot: Codable, Equatable, Sendable {
         self.progress = progress
         self.leadDevices = leadDevices
         self.heldPanes = heldPanes
+        self.name = name
+        self.appearance = appearance
+        self.statusSince = statusSince
+    }
+}
+
+/// PresentationAppearance is the origin's terminal look as its own Ghostty resolved it. Every value stays raw, so one
+/// this build cannot read falls back to the viewer's own default instead of failing the stream.
+public struct PresentationAppearance: Codable, Equatable, Sendable {
+    /// colors are `#rrggbb`, except `cursor`: a raw ghostty color value, nil when unset or drawn in the cell's colors.
+    public var foreground: String?
+    public var background: String?
+    public var cursor: String?
+    /// palette holds the first 16 palette colors.
+    public var palette: [String]
+    /// cursorStyle is a ghostty `cursor-style` name.
+    public var cursorStyle: String?
+    /// cursorBlink nil is ghostty's default: blinking, and a program's DEC mode 12 may change it.
+    public var cursorBlink: Bool?
+
+    /// empty is what an origin sends while it does not share its look: every field unset, so the viewer draws its
+    /// own. A change to it withdraws a look sent earlier without a frame an older viewer cannot read.
+    public static let empty = PresentationAppearance(foreground: nil, background: nil, cursor: nil, palette: [],
+                                                     cursorStyle: nil, cursorBlink: nil)
+
+    public init(foreground: String?, background: String?, cursor: String?, palette: [String], cursorStyle: String?,
+                cursorBlink: Bool?) {
+        self.foreground = foreground
+        self.background = background
+        self.cursor = cursor
+        self.palette = palette
+        self.cursorStyle = cursorStyle
+        self.cursorBlink = cursorBlink
+    }
+}
+
+/// PresentationRename is a viewer asking the origin to set the session's manual name; `""` clears it.
+public struct PresentationRename: Codable, Equatable, Sendable {
+    /// id is the viewer's own request number, echoed in the result.
+    public var id: Int
+    public var name: String
+
+    public init(id: Int, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    /// wireName is `name` as a frame carries it, `""` for none: cut to `maxNameScalars`, since the control socket takes a
+    /// name far past the frame cap and a frame that cannot be encoded drops the viewer.
+    static func wireName(_ name: String?) -> String {
+        String(String.UnicodeScalarView((name ?? "").unicodeScalars.prefix(maxNameScalars)))
+    }
+
+    static let maxNameScalars = 1024
+}
+
+/// PresentationRenameResult answers one rename to the viewer that sent it: the session's manual name after it, `""`
+/// for none, or why the origin did not apply it.
+public struct PresentationRenameResult: Codable, Equatable, Sendable {
+    public var id: Int
+    public var name: String?
+    public var error: String?
+
+    public init(id: Int, name: String? = nil, error: String? = nil) {
+        self.id = id
+        self.name = name
+        self.error = error
     }
 }
 
@@ -591,10 +670,6 @@ public struct PresentationFrame: Equatable, Sendable {
         case snapshot(PresentationSnapshot)
         case status(PresentationStatus?)
         case context(String?)
-        /// The origin's custom name changed, or a rename changed nothing and is echoed; nil when it has none.
-        case name(String?)
-        /// A viewer renaming the origin's session; nil or blank clears the name.
-        case rename(String?)
         case info(PresentationInfo?)
         case layout(PresentationLayout)
         case hud(PresentationHud?)
@@ -677,6 +752,12 @@ public struct PresentationFrame: Equatable, Sendable {
         case pendingChunk(PresentationPendingChunk)
         /// pendingCommit applies every chunk since the presenter was granted, in order.
         case pendingCommit
+        /// name replaces the session's manual name, `""` for none; sent only to a viewer listing the kind.
+        case name(String)
+        /// appearance replaces the origin's terminal look; sent only to a viewer listing the kind.
+        case appearance(PresentationAppearance)
+        case rename(PresentationRename)
+        case renameResult(PresentationRenameResult)
         /// A kind this build does not speak. Kept, with its ordering, so a newer peer does not break the stream.
         case unknown(String)
 
@@ -689,8 +770,6 @@ public struct PresentationFrame: Equatable, Sendable {
             case .snapshot: return "snapshot"
             case .status: return "status"
             case .context: return "context"
-            case .name: return "name"
-            case .rename: return "rename"
             case .info: return "info"
             case .layout: return "layout"
             case .hud: return "hud"
@@ -742,6 +821,10 @@ public struct PresentationFrame: Equatable, Sendable {
             case .linkSnapshot: return "link.snapshot"
             case .pendingChunk: return "pending.chunk"
             case .pendingCommit: return "pending.commit"
+            case .name: return "name"
+            case .appearance: return "appearance"
+            case .rename: return "rename"
+            case .renameResult: return "rename.result"
             case .unknown(let kind): return kind
             }
         }
@@ -750,11 +833,15 @@ public struct PresentationFrame: Equatable, Sendable {
     public var gen: Int
     public var rev: Int
     public var body: Body
+    /// statusSince rides beside a `status` body as its own key, since idle travels as an absent status: when the origin's
+    /// status last changed, in epoch seconds. nil on every other body and from an origin that predates it.
+    public var statusSince: Double?
 
-    public init(gen: Int, rev: Int, body: Body) {
+    public init(gen: Int, rev: Int, body: Body, statusSince: Double? = nil) {
         self.gen = gen
         self.rev = rev
         self.body = body
+        self.statusSince = statusSince
     }
 }
 

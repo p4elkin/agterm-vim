@@ -13,9 +13,10 @@ public struct RemoteRowBook {
         public var presentationVersion: Int?
         public var daemonsByPane: [ZmxPaneRole: String]
         public var splitAxis: SplitAxis
-        /// The row's name as this Mac last showed it. Nil in a file an older build wrote, which kept only the
-        /// name the origin reported at attach (`sessionName`).
+        /// The origin's manual name (`Session.mirroredName`), nil when none is cached.
         public var name: Name?
+        /// The label given on this Mac, which hides the origin's name.
+        public var alias: String?
         /// The remote id of the row this one is a companion of, on the same host. Nil for a top-level row and
         /// in a file an older build wrote.
         public var parentRemoteSessionID: String?
@@ -26,17 +27,16 @@ public struct RemoteRowBook {
         /// them for the rows it owns (`AttachedSessionSnapshot`).
         public var followedCompanions: [String]?
         public var companionsBaselined: Bool?
+        /// The row's own snooze and whether it waited on the user at save, as `AttachedSessionSnapshot` keeps them.
+        public var snoozedUntil: Double?
+        public var snoozeMode: String?
+        public var snoozeWaiting: Bool?
 
         public struct Name: Codable, Equatable, Sendable {
-            /// The custom name, nil when the row shows its automatic one.
+            /// Nil when the origin has no manual name.
             public var value: String?
-            /// A rename made here the origin has not confirmed yet.
-            public var pending: Bool
 
-            public init(value: String?, pending: Bool) {
-                self.value = value
-                self.pending = pending
-            }
+            public init(value: String?) { self.value = value }
         }
 
         /// covers is whether the book records `session`, the test `init` applies.
@@ -64,7 +64,8 @@ public struct RemoteRowBook {
                 daemonsByPane[.right] = daemon
             }
             splitAxis = session.splitAxis
-            name = Name(value: session.customName, pending: session.remotePresentation?.namePending ?? false)
+            name = session.mirroredName.map { Name(value: $0.trimmedOrNil) }
+            alias = session.customName
             self.parentRemoteSessionID = parentRemoteSessionID
             var leads: [ZmxPaneRole: String] = [:]
             leads[.left] = ZmxLeadBook.shared.savedLead(pane: session.paneIdentity)
@@ -74,6 +75,9 @@ public struct RemoteRowBook {
             self.leads = leads.isEmpty ? nil : leads
             followedCompanions = session.followedCompanions.isEmpty ? nil : session.followedCompanions.sorted()
             companionsBaselined = session.companionsBaselined ? true : nil
+            snoozedUntil = session.snooze?.until.timeIntervalSince1970
+            snoozeMode = session.snooze?.mode.rawValue
+            snoozeWaiting = session.snoozeEpisode ? true : nil
         }
 
         /// markingHandled is this record with origin companions `ids` of origin session `parent` on `host`'s zmx at
@@ -98,11 +102,8 @@ public struct RemoteRowBook {
             return copy
         }
 
-        /// The name to create the row with, and whether a rename made here is still to reach the origin.
-        public var restoredName: (value: String?, pending: Bool) {
-            guard let name else { return (sessionName, false) }
-            return (name.value, name.pending)
-        }
+        /// The label to create the row with: the attach-time name only while the origin's own is unknown.
+        public var restoredLabel: String? { alias ?? (name == nil ? sessionName : nil) }
 
         public func binding(daemonsByLocalPane: [UUID: String]) -> RemoteBinding {
             RemoteBinding(remoteSessionID: remoteSessionID, daemonsByLocalPane: daemonsByLocalPane,

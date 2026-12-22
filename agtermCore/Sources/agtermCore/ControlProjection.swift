@@ -24,7 +24,7 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
     /// does not lead is covered and its reads come from the daemon. Nil until the pane's zmx reports a
     /// role, which a zmx or an origin without explicit leadership never does.
     public let lead: ZmxLeadRole?
-    /// device is what leads this pane when that is not a Mac, `iphone`; omitted otherwise and while this Mac leads it.
+    /// device is what leads this pane when that is not a Mac, `iphone` or `android`; omitted otherwise and while this Mac leads it.
     public let device: String?
     /// reconnect is present while this pane's ssh lost its connection and the app waits to attach it
     /// again, omitted otherwise.
@@ -37,6 +37,9 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
     public let pendingMessages: Int?
     /// remote is true when this pane's next ask, overlay or page goes to an attached Mac, omitted otherwise.
     public let remote: Bool?
+    /// originPaneID is the origin's id for a left or right pane of a row attached from another host, the id its
+    /// daemon is named after there; omitted for a local pane and a server window's row.
+    public let originPaneID: String?
 
     public init(id: String, kind: String, active: Bool, visible: Bool) {
         self.init(id: id, kind: kind, active: active, visible: visible, cwd: nil, backedByZmx: nil)
@@ -44,7 +47,7 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
 
     public init(id: String, kind: String, active: Bool, visible: Bool, cwd: String? = nil, backedByZmx: Bool?,
                 lead: ZmxLeadRole? = nil, device: String? = nil, reconnect: ControlReconnect? = nil, attachEnded: Bool? = nil,
-                paneID: String? = nil, pendingMessages: Int? = nil, remote: Bool? = nil) {
+                paneID: String? = nil, pendingMessages: Int? = nil, remote: Bool? = nil, originPaneID: String? = nil) {
         self.id = id
         self.kind = kind
         self.active = active
@@ -58,6 +61,7 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
         self.paneID = paneID
         self.pendingMessages = pendingMessages
         self.remote = remote
+        self.originPaneID = originPaneID
     }
 }
 
@@ -86,12 +90,10 @@ public struct ControlHudNode: Codable, Sendable, Equatable {
     /// static case included, so a caller reads one field rather than inferring absence.
     public let spinner: String
     /// The panel's own `#rrggbb` background; nil/omitted when it keeps the session's terminal background. The
-    /// color the open set, which survives every `session.hud.update` — the surface reads it once at creation,
-    /// so this always names what the panel paints.
+    /// background is fixed at open.
     public let backgroundColor: String?
     /// The panel's `#rrggbb` TEXT color; nil/omitted when it keeps the terminal foreground. Unlike
-    /// `backgroundColor` this tracks the LATEST `session.hud.update`, the header the helper re-reads being
-    /// what paints it.
+    /// the background, this tracks the latest update.
     public let textColor: String?
     /// The EFFECTIVE share of the pane's WIDTH the panel occupies — the app's measurement, or the caller's
     /// `sizePercent` override, either way bounded by `HudLayout.clampSizePercent`, so a requested 100 reads
@@ -351,8 +353,11 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
     /// PER-CALL override only, exactly like `statusColor`.
     public let statusShape: String?
     /// When the status was last set, idle and repeated values included but not a write changing only the
-    /// note, as epoch seconds on the `ControlEvent.ts` clock. Omitted before any set; never persisted.
+    /// note, as epoch seconds on the `ControlEvent.ts` clock. Omitted before any set; retained for a restored completion.
     public let statusChangedAt: Double?
+    /// statusSince is when the status last changed to its current value, idle included, as epoch seconds; on a row
+    /// shown from another host it is that host's time when the host sends one.
+    public let statusSince: Double?
     /// The one-line reason; nil/omitted when idle or set without one. The read side of `session.status --note`.
     public let statusNote: String?
     /// activePanes lists the panes still reporting `active` (`"left"|"right"|"scratch"`), empty when none, whatever the row shows:
@@ -386,7 +391,7 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
     /// so an absent pane inherits `background`; omitted when no pane has one.
     public let paneBackgrounds: PaneBackgrounds?
     /// The session's unseen-notification badge count; nil/omitted when zero. `notify` (and terminal OSC
-    /// 9/777) raise it, `session.seen` clears it. Ephemeral like `status` — never persisted, resets on restart.
+    /// 9/777) raise it, `session.seen` clears it. It resets on restart.
     public let unseen: Int?
     /// The session's turn counter — the number of the latest `session.mark` (fork only); nil/omitted when
     /// no turn was marked. Ephemeral like `unseen`: a restart resets it with the scrollback the marks
@@ -464,6 +469,15 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
     public let hiddenOverlays: [String]?
     /// progress lists each terminal's published OSC 9;4 report, panes then overlays; omitted when none reports.
     public let progress: [ControlPaneProgress]?
+    /// snoozedUntil is the epoch time the session's own snooze returns it; omitted without one.
+    public let snoozedUntil: Double?
+    /// snoozeEffectiveUntil is when the session returns, the later of its own and its parent's time; omitted when it is
+    /// not snoozed.
+    public let snoozeEffectiveUntil: Double?
+    /// snoozeWake is the governing wake mode (`never`, `while-blocked`, `on-blocked`), its own or its parent's.
+    public let snoozeWake: String?
+    /// snoozeShowing is whether the session shows for its episode under `while-blocked`; omitted when not snoozed.
+    public let snoozeShowing: Bool?
 
     public init(id: String, name: String, cwd: String, title: String? = nil, active: Bool, split: Bool,
                 hasSplit: Bool? = nil, backedByZmx: Bool?, splitAxis: String? = nil,
@@ -481,8 +495,8 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
                 mirrorsSession: OverlayMirrorSource? = nil, viewer: OverlayViewer? = nil,
                 status: String? = nil,
                 statusPane: String? = nil, statusBlink: Bool? = nil, statusColor: String? = nil,
-                statusShape: String? = nil, statusChangedAt: Double? = nil, statusNote: String? = nil,
-                activePanes: [String]? = nil,
+                statusShape: String? = nil, statusChangedAt: Double? = nil, statusSince: Double? = nil,
+                statusNote: String? = nil, activePanes: [String]? = nil,
                 background: BackgroundWatermark? = nil, paneBackgrounds: PaneBackgrounds? = nil, unseen: Int? = nil,
                 turn: Int? = nil, bookmarks: Int? = nil,
                 fontSize: Double? = nil, splitFontSize: Double? = nil, scratchFontSize: Double? = nil,
@@ -495,8 +509,13 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
                 rebasedOverlay: ControlRebasedOverlayNode? = nil, hiddenOverlays: [String]? = nil, lastSelectedAt: Double? = nil,
                 tint: String? = nil, tintOn: [String]? = nil, parent: String? = nil, collapsed: Bool? = nil,
                 content: String? = nil, info: SessionInfo? = nil, remoteSessionID: String? = nil, followsCompanions: Bool? = nil,
-                progress: [ControlPaneProgress]? = nil) {
+                progress: [ControlPaneProgress]? = nil, snoozedUntil: Double? = nil, snoozeEffectiveUntil: Double? = nil,
+                snoozeWake: String? = nil, snoozeShowing: Bool? = nil) {
         self.progress = progress
+        self.snoozedUntil = snoozedUntil
+        self.snoozeEffectiveUntil = snoozeEffectiveUntil
+        self.snoozeWake = snoozeWake
+        self.snoozeShowing = snoozeShowing
         self.remoteSessionID = remoteSessionID
         self.followsCompanions = followsCompanions
         self.content = content
@@ -550,6 +569,7 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
         self.statusColor = statusColor
         self.statusShape = statusShape
         self.statusChangedAt = statusChangedAt
+        self.statusSince = statusSince
         self.statusNote = statusNote
         self.activePanes = activePanes
         self.lastSelectedAt = lastSelectedAt
@@ -599,6 +619,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// pdf is a PDF file shown by WebKit's PDF view, with no file grant or bridge.
     public let pdf: String?
     public let text: ControlTextOverlayNode?
+    /// markdownView is a markdown page's search and headings, omitted when it has neither.
+    public let markdownView: ControlMarkdownViewNode?
     /// state is `loading`, `loaded` or `failed`.
     public let state: String
     public let error: String?
@@ -623,6 +645,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// browse says whether the page's main frame may leave its first origin. Always present; an absent key
     /// decodes as false, since an older running server omits it.
     public let browse: Bool
+    /// esc is what Esc does to a URL page that leaves it unhandled, `close` or `hide`; omitted when the page keeps Esc.
+    public let esc: String?
     /// zoom is the page zoom factor, 1 at actual size. One app-wide value, so every page reports the same.
     public let zoom: Double?
     /// id is the page's identity, the one `session.overlay.result --page` reads; an older server omits it.
@@ -639,11 +663,12 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     public let clicked: Bool?
 
     public init(pane: String?, file: String? = nil, cwd: String? = nil, url: String? = nil, image: String? = nil,
-                markdown: String? = nil, document: String? = nil, pdf: String? = nil, text: ControlTextOverlayNode? = nil, state: String,
+                markdown: String? = nil, document: String? = nil, pdf: String? = nil, text: ControlTextOverlayNode? = nil,
+                markdownView: ControlMarkdownViewNode? = nil, state: String,
                 error: String?, page: String? = nil, title: String? = nil, canGoBack: Bool? = nil,
                 canGoForward: Bool? = nil, navigation: Bool? = nil, javascript: Bool = false, acceptFiles: Bool = false,
                 chromeless: Bool = false,
-                zoom: Double? = nil, id: String? = nil, persistent: Bool = false, browse: Bool = false,
+                zoom: Double? = nil, id: String? = nil, persistent: Bool = false, browse: Bool = false, esc: String? = nil,
                 hidden: Bool? = nil, remote: Bool? = nil, replica: Bool? = nil, clicked: Bool? = nil) {
         self.id = id
         self.clicked = clicked
@@ -659,6 +684,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.document = document
         self.pdf = pdf
         self.text = text
+        self.markdownView = markdownView
         self.state = state
         self.error = error
         self.page = page
@@ -671,12 +697,13 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.chromeless = chromeless
         self.persistent = persistent
         self.browse = browse
+        self.esc = esc
         self.zoom = zoom
     }
 
     enum CodingKeys: String, CodingKey {
-        case pane, file, cwd, url, image, markdown, document, pdf, text, state, error, page, title, canGoBack, canGoForward, navigation, javascript
-        case acceptFiles, chromeless, persistent, browse, zoom, id, hidden, remote, replica, clicked
+        case pane, file, cwd, url, image, markdown, document, pdf, text, markdownView, state, error, page, title, canGoBack, canGoForward, navigation, javascript
+        case acceptFiles, chromeless, persistent, browse, esc, zoom, id, hidden, remote, replica, clicked
     }
 
     public init(from decoder: Decoder) throws {
@@ -690,6 +717,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         document = try c.decodeIfPresent(String.self, forKey: .document)
         pdf = try c.decodeIfPresent(String.self, forKey: .pdf)
         text = try c.decodeIfPresent(ControlTextOverlayNode.self, forKey: .text)
+        markdownView = try c.decodeIfPresent(ControlMarkdownViewNode.self, forKey: .markdownView)
         state = try c.decode(String.self, forKey: .state)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         page = try c.decodeIfPresent(String.self, forKey: .page)
@@ -702,6 +730,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         chromeless = try c.decodeIfPresent(Bool.self, forKey: .chromeless) ?? false
         persistent = try c.decodeIfPresent(Bool.self, forKey: .persistent) ?? false
         browse = try c.decodeIfPresent(Bool.self, forKey: .browse) ?? false
+        esc = try c.decodeIfPresent(String.self, forKey: .esc)
         zoom = try c.decodeIfPresent(Double.self, forKey: .zoom)
         id = try c.decodeIfPresent(String.self, forKey: .id)
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
@@ -724,13 +753,17 @@ public struct ControlRemoteOverlayNode: Codable, Sendable, Equatable {
     public let command: String?
     /// pageID names the page the slot holds, the id `htmlOverlays` reports; omitted for a program overlay.
     public let pageID: String?
+    /// device names the phone holding the slot (`iphone` or `android`); omitted for a Mac viewer or a slot nobody holds.
+    public let device: String?
 
-    public init(pane: String?, sizePercent: Int?, job: String? = nil, command: String? = nil, pageID: String? = nil) {
+    public init(pane: String?, sizePercent: Int?, job: String? = nil, command: String? = nil, pageID: String? = nil,
+                device: String? = nil) {
         self.pane = pane
         self.sizePercent = sizePercent
         self.job = job
         self.command = command
         self.pageID = pageID
+        self.device = device
     }
 }
 
@@ -739,14 +772,14 @@ public struct ControlPresentationNode: Codable, Sendable, Equatable {
     public let state: String
     public let mode: String
     public let error: String?
-    /// True while a rename made here has not been confirmed by the origin; absent otherwise.
-    public let namePending: Bool?
+    /// paused is true while the stream waits for `session.reconnect` after the agent refused its login.
+    public let paused: Bool?
 
-    public init(state: String, mode: String, error: String? = nil, namePending: Bool? = nil) {
+    public init(state: String, mode: String, error: String? = nil, paused: Bool? = nil) {
         self.state = state
         self.mode = mode
         self.error = error
-        self.namePending = namePending
+        self.paused = paused
     }
 }
 
@@ -780,10 +813,11 @@ public struct ControlWorkspaceNode: Codable, Sendable, Equatable {
     /// the selected session stays behind in another one). The read
     /// side of the write-only `workspace.focus`/`workspace.filter`.
     ///
-    /// A workspace ROW is VISIBLE iff `tree.sidebarVisible && ((tree.sidebarMode == "tree" &&
-    /// (!tree.workspaceFilter || focused)) || (tree.sidebarMode == "flagged" &&
-    /// tree.sidebarFlaggedLayout == "tree" && one of its sessions is `flagged`))`, every term on the same
-    /// `tree` response — no second call needed. The parentheses matter: the focus filter restricts the
+    /// A workspace ROW is VISIBLE iff `tree.sidebarVisible && ((tree.sidebarMode == "tree" && tree.activeProjection == null &&
+    /// (!tree.workspaceFilter || focused)) || (tree.activeProjection != null && one of its sessions is listed in that
+    /// projection's `sessions` and survives snooze filtering) || (tree.sidebarMode == "flagged" &&
+    /// tree.sidebarFlaggedLayout == "tree" && one of its sessions is `flagged` and survives snooze filtering))`, every
+    /// term but the snooze filtering on the same `tree` response. The parentheses matter: the focus filter restricts the
     /// ordinary tree only, and flagged mode ignores it. The shorter forms are wrong: `focused &&
     /// workspaceFilter` reports nothing visible while the filter is off, and a bare `!workspaceFilter ||
     /// focused` reports rows behind a hidden sidebar and under the FLAT flagged list, which has none. The
@@ -836,162 +870,6 @@ public struct ControlWorkspaceNode: Codable, Sendable, Equatable {
         self.tintOn = tintOn
         self.root = root
         self.sessions = sessions
-    }
-}
-
-/// The whole workspace tree, the payload of a `tree` response.
-public struct ControlTree: Codable, Sendable, Equatable {
-    public let workspaces: [ControlWorkspaceNode]
-    /// Milliseconds since the last user input in the projected window; nil/omitted before any activity. A
-    /// LIVE, continuously-growing delta — `tree`-only, since the tree is built fresh per request on the main
-    /// actor while cache-served `window.list` would freeze it between commands. The auto-follow idle metric.
-    public let idleMs: Int?
-    /// The window's auto-follow-blocked timeout in milliseconds, or nil when the feature is disabled
-    /// (omitted from the JSON). The read side of the GUI-only Auto-follow setting.
-    public let autoFollowMs: Int?
-    /// How long a session must stay selected before it enters the window's recency order, in milliseconds;
-    /// nil when the dwell is Immediately (omitted from the JSON). The read side of the GUI-only Recent
-    /// sessions setting, and like `autoFollowMs` it has no command that sets it.
-    public let recencyDwellMs: Int?
-    /// Whether the projected window's attention navigation also stops on `active` sessions. Always populated
-    /// by the app, optional for version skew. The read side of a GUI-only setting with no control setter.
-    public let attentionIncludesActive: Bool?
-    /// Whether the projected window's GUI attention navigation walks every open window. `session.go`
-    /// stays window-scoped either way. Always populated by the app, optional for version skew.
-    public let attentionNavigationAcrossWindows: Bool?
-    /// Whether the projected window's sidebar is visible. LIVE, built fresh from the window's store per
-    /// request — the read side of the write-only `sidebar` command. Always present on a `tree` response (the
-    /// producer passes a non-optional `Bool`), unlike `idleMs`/`autoFollowMs`; the `window.list` copy omits
-    /// it for a closed window.
-    public let sidebarVisible: Bool?
-    /// The projected window's sidebar VIEW mode — `SidebarMode.rawValue` (`tree` = the workspace tree,
-    /// `flagged` = the flagged working-set view). LIVE and always populated on an app-produced `tree`;
-    /// optional at the protocol level (like the other `tree` fields) for version skew. The read side of the
-    /// write-only `sidebar.mode`. `tree`-only, as every field below is: a GUI toggle bypasses the command
-    /// path, so a cached `window.list` copy would go stale.
-    public let sidebarMode: String?
-    /// How the flagged view arranges its sessions — `FlaggedViewLayout.rawValue` (`flat` | `plain` | `tree`). APP-WIDE,
-    /// so every window's `tree` reports the same value, and reported under the ordinary tree too, where it
-    /// is dormant. The read side of `sidebar.flagged-layout` and a term of the workspace-row visibility
-    /// predicate on `ControlWorkspaceNode.focused`.
-    public let sidebarFlaggedLayout: String?
-    /// sidebarDensity is the app-wide row spacing, `SidebarDensity.rawValue` (`default` | `compact`), the same on
-    /// every window's `tree`. The read side of `sidebar.density`.
-    public let sidebarDensity: String?
-    /// flaggedOrder is the window's saved flagged order as session ids, the flat and plain rows' order and the
-    /// read side of `session.flag move`; omitted when nothing is flagged.
-    public let flaggedOrder: [String]?
-    /// Where a clicked web link from terminal output opens: `LinkOpenMode.rawValue` (`browser` | `overlay` |
-    /// `overlay95` | `overlay75` | `overlay50`), the effective value, so the default reads `browser`. APP-WIDE, the read side of `browser.links`; nil
-    /// in a host-produced tree and from an older server.
-    public let linkOpenMode: String?
-    /// The projected window's sidebar divider position in points - the read side of `sidebar.width`, and the
-    /// only place it is reported. LIVE and `tree`-only, like every field below and like `sidebarMode`: the
-    /// tree is the live per-window read surface, and nothing needs width discovery ACROSS windows, which is
-    /// the only thing the cached `window.list` copy would add.
-    public let sidebarWidth: Double?
-    /// Whether the projected window's workspace focus FILTER is applied — the flag half of the focus set,
-    /// whose member half is each workspace node's `focused`. Only ONE term of the row-visibility predicate;
-    /// see `focused`. LIVE and `tree`-only (the bottom-bar toggle and the row menu flip it outside the
-    /// command path). The read side of the write-only `workspace.filter`. nil in a host-produced tree that
-    /// projects no window.
-    public let workspaceFilter: Bool?
-    /// Whether the projected window's quick terminal is visible. LIVE, resolved app-side per request from the
-    /// window's `QuickTerminalController`, so the `quick` toggle can be made idempotent. The read side of the
-    /// write-only `quick` command; `tree`-only (the GUI ⌃` toggle). nil in a host-produced tree with no app
-    /// closure.
-    public let quickVisible: Bool?
-    /// The control id of the surface terminal zoom fills the projected window with —
-    /// `surface:<session-id>:<kind>`, or `quick` for the quick terminal — nil/omitted when nothing is zoomed.
-    /// LIVE, resolved app-side per request from the window's `TerminalZoomController`: the read side of the
-    /// write-only `surface.zoom`; `tree`-only.
-    public let zoomedSurface: String?
-    /// The open dashboard's cells as pane refs in grid order (`<session-uuid>:left` primary,
-    /// `<session-uuid>:right` split), so a split session appears as TWO refs; nil/omitted with no dashboard.
-    /// LIVE, resolved app-side per request from the projected window's `DashboardController` — the read side
-    /// of the write-only `dashboard` command; `tree`-only. nil in a host-produced tree with no app closure.
-    public let dashboardMembers: [String]?
-    /// The pane ref (`<session-uuid>:left`/`:right`) of the dashboard's highlighted cell — the one Enter jumps
-    /// into, focusing that exact pane; nil/omitted with no dashboard. LIVE from the window's
-    /// `DashboardController`, the read side of the keyboard highlight nav.
-    public let dashboardHighlighted: String?
-    /// The absolute font size in points applied to the dashboard cells; nil/omitted with no dashboard OR an
-    /// untouched font (the members keep their own size). LIVE from the window's `DashboardController`, the
-    /// read side of `dashboard --font-size`/`--auto-size`.
-    public let dashboardFontSize: Double?
-    /// The dashboard's font mode — `auto` (`--auto-size`), `fixed` (`--font-size`), `untouched`; nil/omitted
-    /// with no dashboard. LIVE from the window's `DashboardController`, the read side of the font flags.
-    public let dashboardFontMode: String?
-    /// The id of the picker currently awaiting a choice, or nil when no picker is open.
-    /// The projected window's jump-back targets — session ids as `uuidString`, most recent first;
-    /// nil/omitted when there are none. The ACTIVE session is dropped and the visible navigation scope
-    /// applies, so this is the title-bar recent popover's projection, uncapped, not the raw recency stack.
-    /// A session that was never selected has no entry, so the array can be shorter than the session count.
-    public let sessionRecency: [String]?
-    /// The app-wide visit order across open windows (fork only), set through `with(appSessionRecency:)`.
-    public internal(set) var appSessionRecency: [ControlRecentSession]?
-    public let pickPending: String?
-    /// The pending GUI ask; terminal asks are exposed on their session nodes.
-    public let askPending: String?
-    /// The app serving this socket. Constant rather than live like every field above it, and present so an
-    /// agent already reading the tree gets its version floor without a second round-trip; `version` answers
-    /// the same question for a caller that has no tree, no window, and no JSON parser.
-    public let app: AppIdentity?
-    /// remote is the server a remote window mirrors and its connection; nil/omitted for a local window.
-    public var remote: ControlRemoteWindow?
-    /// catalogViewers is how many Macs mirror the projected window as a remote window, omitted at none.
-    public var catalogViewers: Int?
-    /// The Live sessions reset state: app-global like `app`, omitted when nothing is pending and no launch
-    /// has consumed a marker. The read side of `zmx.reset`.
-    public let liveReset: ControlLiveResetReadback?
-    /// indexUnsaved is true while the last `windows.json` write failed, omitted otherwise. App-global like
-    /// `app`.
-    public let indexUnsaved: Bool?
-    public let rebased: ControlRebasedNode?
-    /// snapshotUnsaved is true after this window's AppStore save fails until its next successful save,
-    /// omitted otherwise. Per window, unlike `indexUnsaved`.
-    public let snapshotUnsaved: Bool?
-
-    public init(workspaces: [ControlWorkspaceNode], idleMs: Int? = nil, autoFollowMs: Int? = nil,
-                recencyDwellMs: Int? = nil, attentionIncludesActive: Bool? = nil, attentionNavigationAcrossWindows: Bool? = nil,
-                sidebarVisible: Bool? = nil, sidebarMode: String? = nil, sidebarFlaggedLayout: String? = nil,
-                flaggedOrder: [String]? = nil, sidebarWidth: Double? = nil, workspaceFilter: Bool? = nil,
-                quickVisible: Bool? = nil,
-                zoomedSurface: String? = nil, dashboardMembers: [String]? = nil,
-                dashboardHighlighted: String? = nil, dashboardFontSize: Double? = nil,
-                dashboardFontMode: String? = nil, sessionRecency: [String]? = nil,
-                pickPending: String? = nil, askPending: String? = nil,
-                app: AppIdentity? = nil, liveReset: ControlLiveResetReadback? = nil,
-                indexUnsaved: Bool? = nil, snapshotUnsaved: Bool? = nil, linkOpenMode: String? = nil,
-                rebased: ControlRebasedNode? = nil, sidebarDensity: String? = nil) {
-        self.workspaces = workspaces
-        self.snapshotUnsaved = snapshotUnsaved
-        self.sidebarDensity = sidebarDensity
-        self.linkOpenMode = linkOpenMode
-        self.liveReset = liveReset
-        self.indexUnsaved = indexUnsaved
-        self.rebased = rebased
-        self.idleMs = idleMs
-        self.autoFollowMs = autoFollowMs
-        self.recencyDwellMs = recencyDwellMs
-        self.attentionIncludesActive = attentionIncludesActive
-        self.attentionNavigationAcrossWindows = attentionNavigationAcrossWindows
-        self.sidebarVisible = sidebarVisible
-        self.sidebarMode = sidebarMode
-        self.sidebarFlaggedLayout = sidebarFlaggedLayout
-        self.flaggedOrder = flaggedOrder
-        self.sidebarWidth = sidebarWidth
-        self.workspaceFilter = workspaceFilter
-        self.quickVisible = quickVisible
-        self.zoomedSurface = zoomedSurface
-        self.dashboardMembers = dashboardMembers
-        self.dashboardHighlighted = dashboardHighlighted
-        self.dashboardFontSize = dashboardFontSize
-        self.dashboardFontMode = dashboardFontMode
-        self.sessionRecency = sessionRecency
-        self.pickPending = pickPending
-        self.askPending = askPending
-        self.app = app
     }
 }
 

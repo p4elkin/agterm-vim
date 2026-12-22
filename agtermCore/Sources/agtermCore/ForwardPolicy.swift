@@ -44,18 +44,20 @@ public enum ForwardPolicy {
              .windowResize, .windowMove, .windowZoom, .windowFullscreen, .windowMinimize,
              .workspaceNew, .workspaceRename, .workspaceDelete, .workspaceSelect, .workspaceGo,
              .workspaceMove, .workspaceFocus, .workspaceFilter, .workspaceCollapse, .workspaceExpand, .workspaceFlag,
-             .sidebar, .sidebarMode, .sidebarFlaggedLayout, .sidebarDensity, .sidebarExpand, .sidebarCollapse,
+             .sidebar, .sidebarMode, .sidebarFlaggedLayout, .sidebarDensity, .sidebarWorkspaceWeight, .sidebarExpand, .sidebarCollapse,
+             .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand,
+             .sidebarProjectionSet, .sidebarProjectionShow, .sidebarProjectionDelete,
              .sidebarParked, .sidebarWidth, .normalMode, .themeSet, .themeList,
-             .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun, .configReload,
+             .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun, .keymapRunPane, .configReload,
              .quick, .quickType, .quickText, .dashboard, .debugAppearance,
-             .sessionGo, .sessionMove, .sessionDuplicate, .sessionPark, .sessionSleep, .sessionWake, .sessionResize, .workspaceTint,
+             .sessionGo, .sessionMove, .sessionDuplicate, .sessionPark, .sessionSnooze, .sessionUnsnooze, .sessionSleep, .sessionWake, .sessionResize, .workspaceTint,
              .sessionCollapse, .sessionExpand, .sessionCompanionNew, .sessionCompanionPage, .sessionPage, .sessionCompanionDuplicate,
              .sessionCompanionConvert, .recentList, .recentOpen, .recentClear,
-             .windowRemoteOpen, .windowRemoteDismiss, .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach,
+             .windowRemoteOpen, .windowRemoteDismiss, .windowRemoteReconnect, .sessionReconnect, .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach,
              .sessionUndo, .sessionCompanionMove, .sessionCompanionPromote, .updateCheck:
             return .refused("no windows or UI")
         // agterm-server's catalog stream; this origin has no catalog, so no phone lists its sessions or answers its questions
-        case .catalogSubscribe, .catalogOp, .askAgent, .questionAnswer, .questionPresence:
+        case .catalogSubscribe, .catalogOp, .sessionCloseChecked, .askAgent, .questionAnswer, .questionPresence:
             return .refused("an agterm-server feature")
         // a forwarded scratch would open a login shell on the Mac; the message bus addresses realized surfaces
         case .surfaceZoom, .surfaceCursor, .sessionScratch, .sessionLead, .msgSend, .msgRead, .msgAck:
@@ -63,7 +65,7 @@ public enum ForwardPolicy {
         case .sessionPairing, .overlayRedirectToggle, .hooksReload, .hooksList, .sessionRestore, .sessionRestart,
              .restoreClear, .restoreCapture, .restoreMode, .zmxPrune, .zmxReset, .zmxScreen, .browserClear, .browserLinks,
              .rebasedMirrorList, .rebasedMirrorPrune, .sessionOverlayPageServe, .sessionCompanionPageAttach,
-             .zmxAttachGroup, .zmxKillPane, .sessionRemoteNew:
+             .zmxAttachGroup, .zmxKillPane, .sessionRemoteNew, .remoteList, .insert, .sessionOverlayPage:
             return .refused("a Mac feature")
         }
     }

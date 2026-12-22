@@ -725,7 +725,7 @@ public final class HeadlessActions: ControlActions {
     public func openHud(_ target: String?, window: String?, spec: HudSpec, placement: ControlHudPlacement) -> ControlResponse {
         withPaneSession(target, window: window, placement: (placement.pane, placement.paneID),
                         invalidPaneError: "hud pane must be left or right") { store, session, pane in
-            guard store.openHud(session.id, command: "", spec: spec, file: "", size: hudSize(spec), paneIdentity: pane) else {
+            guard store.openHud(session.id, spec: spec, size: hudSize(spec), paneIdentity: pane) else {
                 return ControlResponse(ok: false, error: "overlay already open")
             }
             armHudAutoHide(session, in: store, spec: spec)

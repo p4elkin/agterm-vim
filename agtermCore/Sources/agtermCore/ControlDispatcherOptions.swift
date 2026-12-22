@@ -44,6 +44,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public let rebasedView: RebasedView?
     public let rebasedProject: String?
     public let rebasedOnClose: String?
+    public let esc: PageEscape?
     /// clicked marks a page opened by a terminal click (`HtmlOverlay.clicked`); the dispatcher never sets it.
     public let clicked: Bool
     /// imagePixels is the probed size of an image page, which travels with it when the presenting Mac shows it.
@@ -61,7 +62,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public init(command: String, cwd: String?, wait: Bool, sizePercent: Int?, backgroundColor: String?,
                 follow: Bool = false, pane: OverlayPane? = nil, resolved: Bool = false, page: HtmlSource? = nil,
                 navigation: Bool = false, javascript: Bool = false, acceptFiles: Bool = false, chromeless: Bool = false,
-                persistent: Bool = false, browse: Bool = false, rebased: Bool = false, rebasedDiff: RebasedDiff? = nil,
+                persistent: Bool = false, browse: Bool = false, esc: PageEscape? = nil, rebased: Bool = false, rebasedDiff: RebasedDiff? = nil,
                 rebasedView: RebasedView? = nil, rebasedProject: String? = nil, rebasedOnClose: String? = nil,
                 points: OverlayPointSize = OverlayPointSize(), clicked: Bool = false, imagePixels: ImagePixels? = nil,
                 textLog: TextLog? = nil, forwardedTo: Int? = nil, markdownLinks: MarkdownLinkGrant? = nil) {
@@ -91,6 +92,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
         self.rebasedView = rebasedView
         self.rebasedProject = rebasedProject
         self.rebasedOnClose = rebasedOnClose
+        self.esc = esc
     }
 
     /// with returns these options carrying an image page's probed size.

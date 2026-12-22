@@ -43,16 +43,24 @@ public final class Session: Identifiable {
     @ObservationIgnored public var turnCounter: Int = 0
 
     /// Per-session agent status, driven over the control channel (`session.status`); the sidebar row's
-    /// status glyph reacts. Ephemeral, as is `paneActivity`: each working pane's last `active`, shown when another ends.
+    /// status glyph reacts. The shown completion can persist, while `paneActivity` is live-only.
     public var agentIndicator = AgentIndicator()
     @ObservationIgnored var paneActivity: [StatusPane: AgentIndicator] = [:]
 
     /// Last time the status was set, idle and repeated values included but not a write changing only the note;
-    /// nil before any set, never persisted.
+    /// persisted for a shown completion.
     /// Wall-clock: `controlTree` ships it as epoch seconds against `ControlEvent.ts`, where a monotonic instant means nothing.
     @ObservationIgnored public var statusChangedAt: Date?
-    /// When the status took its current value, idle included; nil while unchanged since launch, never persisted.
+    /// When the status took its current value, idle included; persisted for a shown completion.
     @ObservationIgnored public var statusSince: Date?
+    /// The completion a restore read from disk, held until `AppStore.settleRestoredCompletions` learns whether its pane's daemon survived.
+    @ObservationIgnored var unsettledCompletion: CompletionSnapshot?
+    /// Whether the shown status is a settled restored completion no write has replaced: it announces nothing again,
+    /// here or on a Mac showing this session.
+    @ObservationIgnored var statusRestored = false
+    /// The shell of the daemon the shown completion's pane ran in when it was written or restored; nil when the
+    /// pane ran in no daemon of its own then, and a snapshot keeps no such completion.
+    @ObservationIgnored var completionLeader: DaemonShell?
     /// When the session last became or stopped being its window's selection, on the same clock; persisted.
     @ObservationIgnored public var lastSelectedAt: Date?
 
@@ -131,13 +139,25 @@ public final class Session: Identifiable {
     /// flagged view, and fills its row icon in the ordinary tree. Persisted, surviving a relaunch and a
     /// workspace move.
     public var flagged: Bool = false
+    /// snooze is the session's own snooze, nil when it has none; a companion also inherits its parent's
+    /// (`AppStore+Snooze`). A remote or attached row's is this Mac's own, never its origin's.
+    public internal(set) var snooze: SessionSnooze?
+    /// snoozeShowing says this session's own episode runs under its wake mode.
+    public internal(set) var snoozeShowing = false
+    /// snoozeEpisode records that the session waits on the user, blocked or holding a question, so a
+    /// waking mode acts only on the next episode.
+    @ObservationIgnored var snoozeEpisode = false
     /// ended marks a session its origin no longer has: a headless origin's session left with no live pane, kept until
     /// `session.close` removes it, or a row attached here whose origin session is gone.
     public var ended = false
     /// The sidebar row's tint (`session.tint`); persisted, never copied by duplicate, local to this Mac.
     public var tint: SidebarTint?
     /// parentID names this session's top-level parent; conversion and reopen may update it.
-    public internal(set) var parentID: UUID?
+    public internal(set) var parentID: UUID? {
+        didSet { if parentID != oldValue { parentMoves &+= 1 } }
+    }
+    /// parentMoves counts parent changes, so a reference taken before one can tell it no longer holds.
+    var parentMoves = 0
     /// isExpanded is whether a parent row shows its companions.
     public var isExpanded = true
 
@@ -177,6 +197,8 @@ public final class Session: Identifiable {
     /// Ephemeral origin context, observed independently of the stream's bookkeeping.
     public internal(set) var mirroredContext: String?
     public var effectiveContext: String? { context ?? mirroredContext }
+    /// mirroredName is the origin's manual name of an attached terminal session; `AppStore.applyRemoteName` owns it.
+    public internal(set) var mirroredName: String?
 
     /// info is the local sidebar info line (`session.info`), runtime-only; clearing reveals any mirrored info.
     public internal(set) var info: SessionInfo?
@@ -310,14 +332,16 @@ public final class Session: Identifiable {
     /// The main pane's foreground command (full argv) for restore-running-command, read once by the surface
     /// factory on a launch restore, then cleared. Persisted; nil at a prompt. Capture sites and the
     /// launch-only replay gate: `.claude/rules/settings.md`.
-    @ObservationIgnored public var foregroundCommand: [String]?
+    @ObservationIgnored public var foregroundCommand: [String]? { didSet { sampledDirectories[.left] = nil } }
     /// The split (right) pane's foreground command (full argv), the split analogue of `foregroundCommand`.
-    @ObservationIgnored public var splitForegroundCommand: [String]?
+    @ObservationIgnored public var splitForegroundCommand: [String]? { didSet { sampledDirectories[.right] = nil } }
+    /// sampledDirectories marks a slot `recordForegroundSample` filled, with the directory its program ran in.
+    @ObservationIgnored var sampledDirectories: [StatusPane: String] = [:]
 
     /// The main pane's PERSISTED restore-command override, set via `session.restore`. Tri-state: nil = no
     /// override (auto-capture), `""` = pinned to a plain shell (suppressing both the capture and
     /// `initialCommand`), `"cmd"` = run that shell line. STICKY, unlike the capture: never cleared on read, so
-    /// it fires after every restart until changed. Needs its OWN slot — sharing `foregroundCommand` would let
+    /// it stays set until changed. Needs its OWN slot — sharing `foregroundCommand` would let
     /// the quit-time capture clobber it with the live process's argv.
     @ObservationIgnored public var restoreCommand: String?
     /// The split (right) pane's persisted restore-command override, the split analogue of `restoreCommand`.
@@ -342,9 +366,8 @@ public final class Session: Identifiable {
     /// nil, so nothing fires. The ONLY restore-override state a surface factory may read: it freezes what was
     /// eligible at process start, so a command written over the socket during this run never executes in it.
     @ObservationIgnored public var pendingRestoreCommand: String?
-    /// The split analogue of `pendingRestoreCommand`, seeded only when the restored split was SHOWN
-    /// (`isSplit`) — a hidden split builds no right surface at bootstrap, so a pending payload would instead
-    /// fire on a later manual ⌘D.
+    /// The split analogue of `pendingRestoreCommand`, seeded for a shown or hidden restored split; a hidden
+    /// split keeps it until its pane is shown.
     @ObservationIgnored public var pendingSplitRestoreCommand: String?
 
     /// The main pane's TRANSIENT captured foreground command for THIS launch, copied from the persisted
@@ -416,7 +439,7 @@ public final class Session: Identifiable {
     /// which falls back to `hudHeightPercent`. Cleared with the rest of the HUD state, never persisted.
     public var hudHeightPoints: Double?
 
-    /// hudFontSize is the point size the live HUD's surface was created at: the caller's `HudSpec.fontSize`
+    /// hudFontSize is the point size the HUD was opened at: the caller's `HudSpec.fontSize`
     /// or the session's size at open. Measuring reads it, so a session zoom after open cannot change the
     /// cell a HUD is sized with. Cleared with the rest of the HUD state, never persisted.
     @ObservationIgnored public var hudFontSize: Double?
@@ -537,19 +560,8 @@ public final class Session: Identifiable {
         return nil
     }
 
-    /// Path to the rendered-message file the HUD helper re-reads each tick (`AGTERM_HUD_FILE`); `discardHudBody`
-    /// deletes it. Per SESSION, so an update rewrites the path the running helper already opened.
-    /// `@ObservationIgnored`: the surface factory, the HUD commands and `overlay close` read it, and none of
-    /// them is a view that must re-render when it changes.
-    @ObservationIgnored public var hudFile: String?
-
-    /// Drops the HUD: deletes the body file and clears the state describing it. The single owner of that
-    /// deletion, so it happens wherever a HUD is discarded — `closeOverlay` and every teardown that discards
-    /// the whole session — and not only where a realized surface tears itself down. The file carries the
-    /// panel's TEXT under a world-readable `/tmp` path, so a HUD closed before its surface existed must not
-    /// leave it there. Deleting it also stops a helper still running against it.
+    /// Release the panel and cancel its timer and any outstanding presentation.
     public func discardHudBody() {
-        if let hudFile { try? FileManager.default.removeItem(atPath: hudFile) }
         let cancelTimer = onHudDiscarded
         let withdraw = onHudWithdrawn
         onHudDiscarded = nil
@@ -557,7 +569,6 @@ public final class Session: Identifiable {
         onHudGeometryChange = nil
         hudSpec = nil
         hudPaneIdentity = nil
-        hudFile = nil
         hudHeightPercent = nil
         hudHeightPoints = nil
         hudFontSize = nil
@@ -575,8 +586,8 @@ public final class Session: Identifiable {
     /// remoteConnectionRevision changes with the connection, so an observer of `remoteConnection` is told.
     var remoteConnectionRevision = 0
 
-    /// Tells attached viewers the panel is gone. Set when the HUD is published, so a panel whose body was
-    /// never written, and so never published, withdraws nothing.
+    /// onHudWithdrawn tells attached viewers the panel is gone. It is set when the HUD is published, so a panel
+    /// never published withdraws nothing.
     @ObservationIgnored var onHudWithdrawn: (() -> Void)?
 
     /// When the app hides the published panel, nil for a persistent one.
@@ -594,7 +605,7 @@ public final class Session: Identifiable {
     /// that drops a HUD already routes through that one method, which is why the hook hangs there.
     public var onHudDiscarded: (() -> Void)?
 
-    /// onHudGeometryChange tells the app the bounds the live HUD is laid out in, or its surface's grid,
+    /// onHudGeometryChange tells the app the bounds the live HUD is laid out in
     /// changed, so it can measure the panel again; `discardHudBody` clears it with the rest of the HUD state.
     @ObservationIgnored public var onHudGeometryChange: (() -> Void)?
 
@@ -640,7 +651,7 @@ public final class Session: Identifiable {
     public var rightOverlayGeneration: Int = 0
 
     /// Source of both panes' generations, so a value moved between panes can never be minted again.
-    @ObservationIgnored private var paneOverlayGenerationSeed = 0
+    @ObservationIgnored var paneOverlayGenerationSeed = 0
 
     /// Whether the scratch terminal covers this session (full single-pane size, like a full overlay); the
     /// detail pane shows/hides it. A third per-session shell that, unlike the ephemeral overlay, behaves like
@@ -697,15 +708,10 @@ public final class Session: Identifiable {
         self.remoteSessionID = remoteSessionID
     }
 
-    /// The sidebar label: a non-blank `customName` (a manual rename) wins; else the focused pane's non-blank
-    /// terminal title; else the basename of `focusedCwd`, falling back to `initialCwd`. Name and title are
-    /// both trimmed, so a whitespace-only value falls through — `AppStore.renameSession` clears a blank name
-    /// to nil, so one can only arrive via a hand-edited snapshot.
-    ///
-    /// Basename pins: root `/` → `/` (free from `lastPathComponent`); a trailing slash is ignored (`/a/b/` →
-    /// `b`); an empty path → `~`, the home shorthand, since no sensible component exists.
+    /// displayName falls back to the basename of `focusedCwd`: `/` stays `/`, a trailing slash is ignored, an empty path is `~`.
     public var displayName: String {
         if let trimmed = customName?.trimmedOrNil { return trimmed }
+        if let mirrored = mirroredName?.trimmedOrNil { return mirrored }
         if content == .page, let identity = htmlOverlay?.identity.trimmedOrNil { return identity }
         if let title = focusedOscTitle?.trimmedOrNil { return title }
         let path = focusedCwd
@@ -715,8 +721,8 @@ public final class Session: Identifiable {
 
     /// The cwd of the focused pane: the split (right) pane's while it has focus (shown or hidden-maximized),
     /// else the primary's, falling back to `initialCwd`. The sidebar and title bar track the focused pane
-    /// through it, while `effectiveCwd` stays the primary's. The `rightPaneExists` guard (the
-    /// `activeSurface` idiom) stops a promoted survivor that momentarily re-raised `splitFocused` from masking
+    /// through it, while `effectiveCwd` stays the primary's. The `rightPaneExists` guard
+    /// stops a promoted survivor that momentarily re-raised `splitFocused` from masking
     /// the migrated main-pane cwd — the split fields describe the split pane only while it exists.
     public var focusedCwd: String {
         if splitFocused, rightPaneExists, let cwd = splitCwd { return cwd }
@@ -763,185 +769,22 @@ public final class Session: Identifiable {
         }
     }
 
-    /// The focused pane's surface: the split (right) while it has focus and exists, else the primary. With the
-    /// split hidden the detail pane maximizes this one and focus helpers target it, so typing always reaches
-    /// the visible pane.
+    /// The focused pane's surface, the one the deck shows: nil while that pane has no surface yet, never the hidden
+    /// primary behind a focused split.
     public var activeSurface: (any TerminalSurface)? {
-        splitFocused && rightPaneExists ? splitSurface : surface
+        focusedPane == .right ? splitSurface : surface
     }
 
     /// rightPaneExists is a live split surface, or a split a sleep released and no wake has built again.
     public var rightPaneExists: Bool { splitSurface != nil || hasSplit && splitReleasedAsleep }
 
     /// The one addressable pane for control arms acting on "the session" rather than a named `--pane`
-    /// (`session.copy`, `session.paste`, `session.selectall`, `font.*`): IDENTICAL to `surface` everywhere,
-    /// including a promoted split survivor, which `closePrimaryPane` moves into `surface` while nilling
-    /// `splitSurface`. `?? splitSurface` is a defensive fallback keeping the arms answering (not `session not
-    /// realized`) should `surface` ever be nil while a split shell lives. NOT focus-aware, unlike
-    /// `activeSurface`: a shown split still addresses the main pane, so `session.selectall` and its
-    /// `session.copy` read-back stay on one surface.
-    public var addressableSurface: (any TerminalSurface)? { surface ?? splitSurface }
-
-    /// The pane's overlay, nil when that pane has none.
-    public func paneOverlay(_ pane: OverlayPane) -> PaneOverlay? { self[keyPath: pane.overlaySlot] }
-
-    /// The pane overlay's surface, nil before the factory realizes it or after teardown.
-    public func paneOverlaySurface(_ pane: OverlayPane) -> (any TerminalSurface)? {
-        self[keyPath: pane.surfaceSlot]
-    }
-
-    /// The pane overlay program's exit status, surviving the overlay's close so
-    /// `session.overlay.result --pane` can report it; nil until one exits or after the next open on that pane.
-    public func paneOverlayExitCode(_ pane: OverlayPane) -> Int? { self[keyPath: pane.exitCodeSlot] }
-
-    /// The generation of the overlay opened on `pane` most recently, 0 before the first open.
-    public func paneOverlayGeneration(_ pane: OverlayPane) -> Int { self[keyPath: pane.generationSlot] }
-
-    /// Gives `pane` a generation no overlay on either pane has held.
-    public func mintPaneOverlayGeneration(_ pane: OverlayPane) {
-        paneOverlayGenerationSeed += 1
-        self[keyPath: pane.generationSlot] = paneOverlayGenerationSeed
-    }
-
-    /// The panes with an overlay up, ordered left then right — the `paneOverlays` tree read-back source.
-    public var openPaneOverlays: [OverlayPane] {
-        OverlayPane.allCases.filter { paneOverlay($0) != nil }
-    }
-
-    /// Which pane owns keyboard focus RIGHT NOW — the single predicate every pane-scoped cover, zoom and
-    /// focus decision derives from, so none of them can disagree about which pane the user is looking at.
-    /// `.right` needs `splitFocused` AND a right pane that exists: shown side-by-side (`isSplit`, whose
-    /// surface may still be unrealized) or hidden-maximized where `rightPaneExists`. Without the second
-    /// term a promoted survivor that momentarily re-raised `splitFocused` would resolve `.right` (the
-    /// `activeSurface` idiom); without `isSplit` a freshly shown split whose lazy surface has not realized
-    /// yet would resolve `.left` while the user's caret sits in the right pane.
-    public var focusedPane: OverlayPane {
-        splitFocused && (isSplit || rightPaneExists) ? .right : .left
-    }
-
-    /// The focused pane's overlay pane, nil when that pane's slot is empty or its overlay hidden.
-    public var focusedOverlayPane: OverlayPane? {
-        let pane = focusedPane
-        return paneOverlayVisible(pane) ? pane : nil
-    }
-
-    /// Whether a caller's program or page is taking this session's keystrokes: the session-wide cover, or
-    /// the FOCUSED pane's own overlay. An overlay on the sibling pane takes none, and a HUD is passive
-    /// (`coverOverlayVisible`), so neither counts. A STATE, never "the mode yields": that is an event
-    /// derived from this one, owned by `NormalModeOverlayHandover`.
-    public var programOverlayOwnsKeyboard: Bool {
-        coverOverlayVisible || focusedOverlayPane != nil
-    }
-
-    /// Whether the detail pane LAYS THIS PANE OUT at all — the precondition for realizing a surface in it,
-    /// since surfaces defer creation until they get a nonzero backing size. Not `deckHostsSurface`, which
-    /// also yields a placeholder while zoom or the dashboard owns the slot.
-    public func rendersPane(_ pane: OverlayPane) -> Bool {
-        content == .terminal && (isSplit || pane == focusedPane)
-    }
-
-    /// The panes the detail pane lays out RIGHT NOW, ordered left then right. Derived from the observed
-    /// `isSplit`/`splitFocused`, so the deck can watch it for the moment a pane stops being laid out.
-    public var renderedPanes: [OverlayPane] {
-        OverlayPane.allCases.filter(rendersPane)
-    }
-
-    /// Whether ANY host is claiming this pane's overlay slot: the deck lays the pane out, or terminal zoom
-    /// targets that overlay surface. The deck is not the only host — while zoom owns a slot `deckHostsSurface`
-    /// deliberately returns false for it and the zoom layer mounts the surface instead — and the zoom target
-    /// is a claim from the moment it is set, before SwiftUI mounts that layer. `overlay-left`/`overlay-right`
-    /// are advertised zoomable as soon as the slot exists (`TerminalZoomSurface.isAvailable`), so a selected
-    /// zoom target with a pending host must count.
-    public func paneOverlayHosted(_ pane: OverlayPane) -> Bool {
-        rendersPane(pane) || TerminalZoomRegistry.shared.targets(sessionID: id, surface: pane.zoomSurface)
-    }
-
-    /// Drops a pane overlay that can never come to life: NO host claims its slot AND its terminal was never
-    /// realized, so no program was ever started and nothing would ever close the slot —
-    /// `session.overlay.result --pane` would answer "overlay still running" forever and `--block` would hang
-    /// on it. `openPaneOverlay` only proves the pane renders at REQUEST time; the surface is realized later
-    /// by whichever host mounts it, and the pane can stop rendering in between. A REALIZED overlay is left
-    /// alone: unmounting its surface keeps the program running and a re-show remounts it. Called wherever
-    /// `renderedPanes` or the zoom target can change, so the bad state is torn down instead of described.
-    ///
-    /// The test is `TerminalSurface.isRealized`, NOT an occupied surface slot: the deck parks the view in the
-    /// slot before its terminal is created, and creation defers until the view is sized, so a slot filled in
-    /// that gap holds a view with no libghostty surface and no process. `teardownPaneOverlay` frees that
-    /// stillborn view too, since a later open on the pane would otherwise reuse it — it is baked with the
-    /// RETIRED overlay's command, cwd, and colors.
-    @discardableResult public func dropUnrealizedPaneOverlays() -> Bool {
-        let stranded = OverlayPane.allCases.filter {
-            paneOverlayIsProgram($0) && paneOverlaySurface($0)?.isRealized != true && !paneOverlayHosted($0)
-        }
-        stranded.forEach { teardownPaneOverlay($0) }
-        return !stranded.isEmpty
-    }
-
-    /// The pane whose overlay slot CURRENTLY holds `surface`, nil when neither does. Derived LIVE from slot
-    /// occupancy, like `paneRole(forToken:)`: `promotePaneOverlay` moves the right pane's overlay surface
-    /// into the LEFT slot without rebuilding it, so its own exit/status/focus callbacks must ask which slot
-    /// they now sit in rather than trust the pane captured when the factory built them — a captured `.right`
-    /// would close nothing, record the status on a dead slot, and leave the promoted pane covered forever.
-    public func paneOverlayRole(of surface: any TerminalSurface) -> OverlayPane? {
-        OverlayPane.allCases.first { paneOverlaySurface($0) === surface }
-    }
-
-    /// Frees the pane's overlay outright: tears the surface down and clears the slot, the surface, AND the
-    /// exit code. Used where the PANE ITSELF goes away, unlike `AppStore.closePaneOverlay`, which keeps the
-    /// exit code readable by `session.overlay.result`; here no pane survives to be asked. `teardown()` nils
-    /// the surface's store-capturing callbacks, breaking the store/session/surface/closure cycle.
-    public func teardownPaneOverlay(_ pane: OverlayPane) {
-        let replica = paneOverlay(pane)?.replica
-        HtmlOverlayReleases.shared.release(paneOverlay(pane)?.html)
-        RebasedOverlayReleases.shared.release(paneOverlay(pane)?.rebased)
-        paneOverlaySurface(pane)?.teardown()
-        setPaneOverlay(nil, pane: pane)
-        setPaneOverlaySurface(nil, pane: pane)
-        setPaneOverlayExitCode(nil, pane: pane)
-        if let replica { onReplicaOverlayClosed?(replica.job) }
-    }
-
-    /// The pane-slot writers, paired with the `paneOverlay*` readers through `OverlayPane`'s key paths.
-    public func setPaneOverlay(_ overlay: PaneOverlay?, pane: OverlayPane) {
-        self[keyPath: pane.overlaySlot] = overlay
-    }
-
-    public func setPaneOverlaySurface(_ surface: (any TerminalSurface)?, pane: OverlayPane) {
-        self[keyPath: pane.surfaceSlot] = surface
-    }
-
-    public func setPaneOverlayExitCode(_ code: Int?, pane: OverlayPane) {
-        self[keyPath: pane.exitCodeSlot] = code
-    }
-
-    /// Frees BOTH pane overlays; the whole-session form of `teardownPaneOverlay(_:)`, called wherever the
-    /// session is discarded alongside `teardownOverlaySlot()` for the session-wide slot.
-    public func teardownPaneOverlays() {
-        OverlayPane.allCases.forEach { teardownPaneOverlay($0) }
-    }
-
-    /// Moves the right pane's overlay — slot, surface, and exit code together — into the left slot, following
-    /// the split survivor `closePrimaryPane` promotes into the primary pane, so the overlay keeps covering the
-    /// same shell. The left slot must already be freed. The surface MOVES rather than being rebuilt, so its
-    /// callbacks re-resolve their pane through `paneOverlayRole(of:)` instead of a captured one.
-    public func promotePaneOverlay() {
-        setPaneOverlay(rightOverlay, pane: .left)
-        setPaneOverlaySurface(rightOverlaySurface, pane: .left)
-        setPaneOverlayExitCode(rightOverlayExitCode, pane: .left)
-        leftOverlayGeneration = rightOverlayGeneration
-        setPaneOverlay(nil, pane: .right)
-        setPaneOverlaySurface(nil, pane: .right)
-        setPaneOverlayExitCode(nil, pane: .right)
-        if parkedRebased?.pane == .right { parkedRebased?.pane = .left }
-    }
-
-    /// releaseParkedRebased drops the IDE parked from `pane` where that pane goes away; `teardownPaneOverlay`
-    /// leaves it, since it also frees a stillborn program over a pane that stays.
-    public func releaseParkedRebased(from pane: OverlayPane) {
-        guard let parked = parkedRebased, parked.pane == pane else { return }
-        parkedRebased = nil
-        RebasedOverlayReleases.shared.release(parked.overlay)
-    }
+    /// (`session.copy`, `session.paste`, `session.selectall`, `font.*`): the main pane, which a promoted split
+    /// survivor already is, since `promoteSplit` moves it into `surface`. Never `splitSurface`, so input meant for
+    /// the main pane cannot land in the split terminal.
+    /// NOT focus-aware, unlike `activeSurface`: a shown split still addresses the main pane, so
+    /// `session.selectall` and its `session.copy` read-back stay on one surface.
+    public var addressableSurface: (any TerminalSurface)? { surface }
 
     /// Resolves a surface's stable spawn token (`TerminalSurface.paneToken`, baked as `AGTERM_PANE_ID` and
     /// forwarded by the agent-status hook as `session.status --pane-id`) to the slot it CURRENTLY occupies.

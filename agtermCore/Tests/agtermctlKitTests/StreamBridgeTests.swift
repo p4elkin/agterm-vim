@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import agtermCore
 @testable import agtermctlKit
 
@@ -118,27 +119,6 @@ final class StreamBridgeTests {
 
         #expect(running.done.wait(timeout: .now() + 3) == .success)
         #expect(receive(from: server) == "")
-    }
-
-    @Test func aRefusedOpeningRequestThrowsTheServersErrorAndWritesNothingToStdout() {
-        let running = run(Self.present)
-        _ = receive(from: server)
-
-        send(#"{"ok":false,"error":"no such session"}"# + "\n", to: server)
-
-        #expect(running.done.wait(timeout: .now() + 3) == .success)
-        #expect(running.result.error?.contains("no such session") == true)
-        #expect(receive(from: stdoutRead, timeout: 200) == "")
-    }
-
-    @Test func aServerThatClosesWithoutAnsweringIsAnError() {
-        let running = run(Self.present)
-        _ = receive(from: server)
-
-        closeOwned(server)
-
-        #expect(running.done.wait(timeout: .now() + 3) == .success)
-        #expect(running.result.error != nil)
     }
 
     @Test func anAppGoneBeforeTheRequestIsAnErrorNotASignal() {

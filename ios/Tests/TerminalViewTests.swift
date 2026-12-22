@@ -5,24 +5,6 @@ import UIKit.UIGestureRecognizerSubclass
 
 @MainActor
 struct TerminalViewTests {
-    @Test func theHostReportsAGridOnlyForARealSizeAndOnlyWhenItChanges() {
-        let host = TerminalHost()
-        var grids: [String] = []
-        host.grid = { grids.append("\($0)x\($1)") }
-
-        host.frame = CGRect(x: 0, y: 0, width: 393, height: 0)
-        host.layoutIfNeeded()
-        host.frame = CGRect(x: 0, y: 0, width: 393, height: 600)
-        host.layoutIfNeeded()
-        host.setNeedsLayout()
-        host.layoutIfNeeded()
-
-        let fit = TerminalGrid.fit(CGSize(width: 393, height: 600), cell: host.canvas.cell)
-        #expect(grids == ["\(fit.cols)x\(fit.rows)"])
-    }
-
-    private func defaults() -> UserDefaults { UserDefaults(suiteName: "terminal-\(UUID().uuidString)")! }
-
     private func pinch(_ host: TerminalHost, _ states: [(UIGestureRecognizer.State, CGFloat)]) {
         let pinch = UIPinchGestureRecognizer()
         host.addGestureRecognizer(pinch)
@@ -33,72 +15,155 @@ struct TerminalViewTests {
         }
     }
 
-    @Test func aPinchRefitsTheGridOnceAndClearsTheSelection() {
-        let host = TerminalHost(defaults: defaults())
-        var grids: [String] = []
-        host.grid = { grids.append("\($0)x\($1)") }
-        host.zoomable = { true }
-        host.frame = CGRect(x: 0, y: 0, width: 393, height: 600)
-        host.layoutIfNeeded()
-        host.canvas.selection = TerminalSelection(anchor: .init(x: 0, y: 0), end: .init(x: 2, y: 0))
-
-        pinch(host, [(.began, 1), (.changed, 1.3), (.changed, 1.31)])
-
-        #expect(host.canvas.size == 14)
-        #expect(host.canvas.selection == nil)
-        let fit = TerminalGrid.fit(CGSize(width: 393, height: 600), cell: host.canvas.cell)
-        #expect(grids.count == 2)
-        #expect(grids.last == "\(fit.cols)x\(fit.rows)")
-    }
-
-    @Test func aPinchWhileThePaneCannotResizeChangesNothing() {
-        let host = TerminalHost(defaults: defaults())
-        host.zoomable = { false }
-
-        pinch(host, [(.began, 1), (.changed, 1.5)])
-
-        #expect(host.canvas.size == TerminalFontSize.standard)
-    }
-
-    @Test func anInterruptedPinchKeepsItsSizeForTheNextPane() {
-        let store = defaults()
-        let host = TerminalHost(defaults: store)
-        host.zoomable = { true }
-
-        pinch(host, [(.began, 1), (.changed, 0.8), (.cancelled, 0.8)])
-
-        #expect(TerminalHost(defaults: store).canvas.size == 9)
-    }
-
-    @Test func aTapAsksForTheKeyboardUnlessItClearsASelection() {
+    @Test(arguments: ["typing", "touch", "cover", "ctrl", "route"])
+    func anyInputOrACoverEndsAGlideOnTheArrowRouteWithNoArrowAfterIt(brake: String) {
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        var arrows: [Data] = []
+        screen.openInput(typed: { _ in }, gesture: { arrows.append($0) })
+        screen.feed(Data("\u{1b}[?1049h\u{1b}[?1007h".utf8))
         let host = TerminalHost()
-        var asked = 0
-        host.tapped = { asked += 1 }
+        host.attach(screen)
+        host.canvas.terminal = screen.terminal
 
-        host.canvas.selection = TerminalSelection(anchor: .init(x: 0, y: 0), end: .init(x: 2, y: 0))
-        host.tap()
-        #expect(asked == 0)
-        #expect(host.canvas.selection == nil)
+        host.glide(velocity: 2000, at: TerminalSelection.Point(x: 0, y: 0))
+        host.tick(0.05)
+        let sent = arrows.count
+        #expect(sent > 0)
 
-        host.tap()
-        #expect(asked == 1)
+        switch brake {
+        case "typing": screen.input.key(.enter)
+        case "touch": host.touchesBegan([], with: nil)
+        case "ctrl": screen.input.ctrlLatched = true
+        case "route": screen.feed(Data("\u{1b}[?1000h".utf8))
+        default: host.covered = true
+        }
+        host.tick(0.05)
+        #expect(arrows.count == sent)
     }
 
-    @Test func copyTakesTheSelectionAsTheMenuOpenedWhenOutputScrollsItAway() {
-        let pasteboard = UIPasteboard.withUniqueName()
-        defer { UIPasteboard.remove(withName: pasteboard.name) }
-        let host = TerminalHost(pasteboard: pasteboard)
-        let terminal = VTerminal(cols: 20, rows: 3)
-        terminal.feed(Data("first\r\nsecond\r\nthird".utf8))
-        host.canvas.terminal = terminal
-        host.canvas.selection = TerminalSelection(anchor: .init(x: 0, y: 0), end: .init(x: 4, y: 0))
-        _ = host.editMenuInteraction(UIEditMenuInteraction(delegate: host), menuFor: UIEditMenuConfiguration(identifier: nil, sourcePoint: .zero),
-                                     suggestedActions: [])
+    @Test func aCoveredTerminalTakesNoKeysUntilTheCoverLifts() {
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        var typed: [Data] = []
+        screen.openInput(typed: { typed.append($0) }, gesture: { _ in })
+        let host = TerminalHost()
+        host.attach(screen)
 
-        terminal.feed(Data("\r\nfourth".utf8))
-        host.copySelection()
+        host.covered = true
+        host.keys.insertText("x")
+        #expect(typed.isEmpty)
 
-        #expect(pasteboard.string == "first")
-        #expect(host.canvas.selection == nil)
+        host.covered = false
+        host.keys.insertText("y")
+        #expect(typed == [Data("y".utf8)])
     }
+
+    @Test func aWholeRowGlideAtTheEndOfHistoryLeavesTheNextTapToTheTerminal() throws {
+        let defaults = try #require(UserDefaults(suiteName: "smooth-\(UUID().uuidString)"))
+        defaults.set(false, forKey: SmoothScroll.key)
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        let host = TerminalHost(defaults: defaults)
+        host.attach(screen)
+        host.canvas.terminal = screen.terminal
+        var taps = 0
+        host.tapped = { taps += 1 }
+
+        host.glide(velocity: -2000, at: TerminalSelection.Point(x: 0, y: 0))
+        host.tick(0.05)
+        host.touchesBegan([], with: nil)
+        host.tap()
+        #expect(taps == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func aFlickRerouteNearItsLiftSendsNoArrows(movedAfter: Bool) {
+        let screen = TerminalScreen(cols: 20, rows: 5)
+        var arrows: [Data] = []
+        screen.openInput(typed: { _ in }, gesture: { arrows.append($0) })
+        let host = TerminalHost()
+        host.attach(screen)
+        host.canvas.terminal = screen.terminal
+        let pan = FixedPan()
+        host.addGestureRecognizer(pan)
+
+        pan.state = .began
+        host.scrolled(pan)
+        screen.feed(Data("\u{1b}[?1049h\u{1b}[?1007h".utf8))
+        if movedAfter {
+            pan.state = .changed
+            host.scrolled(pan)
+        }
+        pan.state = .ended
+        host.scrolled(pan)
+        host.tick(0.05)
+        #expect(arrows.isEmpty)
+    }
+
+    // a real pan reports zero translation at .began, which read every sideways start as vertical
+    @Test(arguments: [("kept", -200.0, 0.0, 10.0, 0), ("kept split", -10.0, -3000.0, 10.0, 0), ("kept split", -100.0, -3000.0, 10.0, 1),
+                      ("kept split", -100.0, -3000.0, 600.0, 0), ("fitted split", -100.0, 0.0, 10.0, 0), ("fitted split", -100.0, -3000.0, 10.0, 1),
+                      ("fitted split", 260.0, 0.0, 10.0, -1)])
+    func aSidewaysDragPansAKeptGridToItsEdgeAndOnlyThenTurnsToTheSplitPaneBesideIt(setup: String, past: Double, flick: Double, rise: Double, step: Int) {
+        let kept = setup.hasPrefix("kept")
+        let screen = TerminalScreen(cols: 200, rows: 5)
+        var arrows: [Data] = []
+        screen.openInput(typed: { _ in }, gesture: { arrows.append($0) })
+        screen.feed(Data("\u{1b}[?1049h\u{1b}[?1007h".utf8))
+        let host = TerminalHost()
+        host.frame = CGRect(x: 0, y: 0, width: 320, height: 200)
+        host.attach(screen)
+        host.canvas.terminal = screen.terminal
+        if kept { host.fixed = KeptGrid(grid: PtyGrid(cols: 200, rows: 5), pane: UUID()) }
+        var turned: [Int] = []
+        if setup.hasSuffix("split") { host.switchPane = { turned.append($0) } }
+        let pan = FixedPan()
+        host.addGestureRecognizer(pan)
+        let edge = kept ? 200 * host.canvas.cell.width - 320 : 0
+        let travel = CGFloat(past) - (past < 0 ? edge : 0)
+
+        let steps: [(UIGestureRecognizer.State, CGPoint, CGPoint)] = [(.began, .zero, CGPoint(x: past < 0 ? -900 : 900, y: rise)),
+                                                                     (.changed, CGPoint(x: travel, y: -60), CGPoint(x: 0, y: 2000)),
+                                                                     (.ended, .zero, CGPoint(x: flick, y: 2000))]
+        for (state, moved, speed) in steps {
+            pan.moved = moved
+            pan.speed = speed
+            pan.state = state
+            host.scrolled(pan)
+        }
+        host.tick(0.05)
+        #expect(arrows.isEmpty)
+        #expect(turned == (step == 0 ? [] : [step]))
+        #expect(host.canvas.origin.x == (past < 0 ? edge : 0))
+    }
+
+    // a glide that ran out short of half a row eased back against its own direction
+    @Test(arguments: [(52.0, -16.0), (52.0, 16.0), (-300.0, 9.0), (2500.0, -0.5), (-2500.0, 0.0)])
+    func aLandingGlideOnlyMovesAheadAndRestsOnAWholeRow(velocity: Double, carry: Double) throws {
+        let height: CGFloat = 17
+        var momentum = try #require(ScrollMomentum(velocity: velocity, rowHeight: height, route: .local, cell: .init(x: 0, y: 0),
+                                                   carry: carry, lands: true))
+        var place = CGFloat(carry)
+        var passed = 0
+        var ticks = 0
+        while let rows = momentum.advance(1.0 / 120, rowHeight: height), ticks < 1200 {
+            passed += rows
+            let next = CGFloat(passed) * height + momentum.carry
+            #expect((next - place) * velocity >= 0)
+            place = next
+            ticks += 1
+        }
+        #expect(ticks < 1200)
+        #expect(momentum.carry == 0)
+    }
+
+    @Test func theKeyboardOffersEveryLayoutTheUserEnabled() {
+        #expect(KeyInputView().keyboardType == .default)
+    }
+}
+
+private final class FixedPan: UIPanGestureRecognizer {
+    var moved = CGPoint.zero
+    var speed = CGPoint(x: 0, y: 2000)
+    override func translation(in view: UIView?) -> CGPoint { moved }
+    override func velocity(in view: UIView?) -> CGPoint { speed }
+    override func setTranslation(_ translation: CGPoint, in view: UIView?) { speed = .zero }
 }

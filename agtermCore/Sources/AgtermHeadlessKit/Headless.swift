@@ -56,7 +56,6 @@ public final class Headless {
         }
         attachAskPresentation()
         attachSeenPresentation()
-        attachRenamePresentation()
     }
 
     /// A viewer that sends `status.clear` sends `seen` on every pane focus too, so only an older one's `seen` also
@@ -68,14 +67,6 @@ public final class Headless {
             guard !hub.supports(PresentationHub.statusClearKind, owner: sender) else { return }
             store.applyPresenterClear(PresentationStatusClear(reason: .select), forSession: id,
                                       reset: settings.load().effectiveStatusReset)
-        }
-    }
-
-    private func attachRenamePresentation() {
-        hub.onRename = { [weak self] id, name in
-            guard let self, let (store, session) = resolve(id.uuidString),
-                  store.renameFromViewer(session.id, to: name) else { return }
-            persist(store)
         }
     }
 
@@ -116,6 +107,11 @@ public final class Headless {
         }
         hub.onPresenterFrame = { [weak self] id, sender, body in
             if case .controlForwarded(let reply) = body { return self?.forwarder.receive(reply) ?? () }
+            if case .rename(let rename) = body {
+                guard let self, let store = library.store(forSession: id) else { return }
+                hub.send(.renameResult(store.applyPresenterRename(rename, forSession: id)), toOwner: sender)
+                return persist(store)
+            }
             guard let store = self?.library.store(forSession: id) else { return }
             switch body {
             case .askResolve(let answer): store.resolveRemoteAsk(answer, forSession: id)

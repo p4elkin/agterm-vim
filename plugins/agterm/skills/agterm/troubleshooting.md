@@ -20,7 +20,8 @@ You are inside agterm (`AGTERM_ENABLED=1`). Use:
   entry carries it (or a different item does), the keymap is fine and the menu is the problem: SwiftUI
   rebuilds the menu lazily (on activation or a key press), so switch to another app and back, then relaunch if it
   persists. Exceptions: `undo_close` (⌘Z) and `toggle_fullscreen` (⌃⌘F) are delivered by a key monitor
-  rather than a menu item, so they never appear under `menu` and their absence there means nothing.
+  rather than a menu item, so they never appear under `menu` and their absence there means nothing, and
+  `reload_page` (⌘R) appears there only while a page is in front.
 - **Ghostty settings** - `agtermctl config reload` re-reads the ghostty config and prints the diagnostic
   count (`0` = clean). The count covers every config source, not just `ghostty.conf` (libghostty does not
   record which file a diagnostic came from), so check the Console log for the offending line. `ghostty.conf`
@@ -126,14 +127,16 @@ Check these in order:
   restore mode as a header. `claimed` with zero clients is a CLOSED window's resting state, not a leak;
   `orphan` is what `zmx prune` takes. `unknown` means the pane inventory was incomplete, so nothing
   can be pruned until that is resolved.
-- **A missing daemon is recreated, running the captured command.** A reboot or a stale daemon leaves nothing
-  to attach, so agterm creates one under the saved name and replays the command that pane was running at the
-  last clean quit. A fresh shell instead means no capture applied: the window was closed before the quit, the
-  machine lost power or was force-quit, the process exited before quitting, SIGTERM was used, or the command
-  is refused by `restore-denylist.conf`. `agtermctl zmx kill` is not one of these — it closes a shown split
+- **A missing daemon is recreated, running the pin or the captured command.** A reboot or a stale daemon leaves nothing
+  to attach, so agterm creates one under the saved name and runs the pane's `session restore` pin, or else replays the
+  command that pane was running at the last capture, taken every 5 minutes and at a clean quit. A fresh shell
+  instead means no pin or capture applied: the window was closed before the quit, or the pane has no pin and the
+  process had exited, it started after the last capture, it ran outside its pane's
+  directory when that capture was taken, its directory no longer exists, or the command is refused by `restore-denylist.conf`.
+  `agtermctl zmx kill` is not one of these — it closes a shown split
   or promotes a primary rather than leaving a daemon to recreate. To check what was captured, read
   `foregroundCommand` in `windows/<id>.json` while agterm is STOPPED: the next launch moves it into memory
-  and rewrites the file with nil, so a running app always shows null there.
+  and rewrites the file with nil, so a running app shows null there until its first 5-minute capture.
 - **A tool asks for the microphone again after every update.** The pane was created before the session
   host and reads `orphaned` in `agtermctl tree --json`, so macOS charges each tool version separately. Agterm ▸
   Reset Live Sessions… (or `agtermctl zmx reset --force`) ends those sessions' processes at the next launch
@@ -199,8 +202,11 @@ after its neighbours came up is a different fault, not pacing.
 You set `session restore` but the pane came back as a plain shell (or re-ran the old captured command).
 Check, in order:
 
-- **The launch is not in `rerun` mode.** A `set`/`--none` still saves policy, and `result.text` names the
-  active mode. Select Re-run commands in General settings and restart agterm.
+- **The launch is in fresh-shell mode.** A `set`/`--none` still saves policy, and `result.text` names the
+  active mode. Select Re-run commands or Live sessions in General settings and restart agterm.
+- **The pane's live shell survived.** In live mode the pin runs only when the pane's live shell is gone, as
+  after a Mac restart. A surviving shell reconnects instead, even when the program it ran has exited, and the
+  pin waits for a launch that finds it gone.
 - **The pane resolved to the scratch, or you pinned `--pane right` on a session with no split.** Both are
   rejected at set time (`the scratch terminal is never restored` / `session has no split`), so nothing was
   pinned — re-read the command's output.
@@ -208,12 +214,12 @@ Check, in order:
   with the pane you meant.
 - **It already fired once this launch.** The override is consumed once per launch: after it runs, a second
   surface for the same pane in the SAME session (e.g. opening a fresh split with ⌘D) gets a plain shell. It
-  is still pinned — `tree` reports `restoreCommand` — and fires again on the NEXT restart.
+  is still pinned — `tree` reports `restoreCommand` — and the next launch arms it again.
 - **The split is still hidden.** Its identity and pin survive restart, but the surface is created only when
-  the split is shown; the saved rerun policy applies then.
+  the split is shown; the saved policy applies then.
 - **You reopened a closed session or a closed window, not relaunched the app.** The override fires only on
   an app-launch restore — Reopen Closed Item and reopening a closed window deliberately do NOT arm it. Quit
-  and relaunch agterm to see it fire.
+  and relaunch agterm to arm it; in live mode it then runs only if the pane's live shell is gone.
 - **It is not the denylist.** `restore-denylist.conf` is deliberately bypassed for overrides — an override
   names its command on purpose — so a denylisted basename is never the reason it did not run.
 
@@ -228,6 +234,7 @@ the unseen badge still rises, but nothing is handed to macOS — the command ans
 `result.text` = `badge updated, but "Show notification banners" is off, so no banner was posted`
 (a delivered notification carries no `result.text`). macOS must also have granted permission (System
 Settings ▸ Notifications ▸ Agterm), and Do Not Disturb / a Focus mode suppresses banners system-wide.
+A snoozed target holds its alerts: `result.text` then says the session is snoozed here; `session unsnooze` ends it.
 
 To separate "never posted" from "posted but not shown": `tree --json` shows a rising `unseen` on the
 target session whenever the command reached the notification path, and the log above records both the
@@ -304,7 +311,9 @@ Re-run it after switching major versions: v2 removes the marked v1 plugin in its
 User-owned or unreadable v1 files are preserved and reported in the install result.
 The v2 CLI plugin follows the selected session and its descendants, excluding background tabs and headless runs.
 For agy (Antigravity CLI), restart it to load the `agterm-status` hook in `~/.gemini/config/hooks.json`; it installs only
-after agy has created `~/.gemini/config`. A session held active by agy's background work releases when that work ends,
+after agy has created `~/.gemini/config`. Approval prompts show as blocked through agy's status line command in
+`~/.gemini/antigravity-cli/settings.json`, which wraps a status line command you already had; a disabled one or an
+edited agterm one is left alone, and those prompts then show as blocked only if it still runs agterm's command. A session held active by agy's background work releases when that work ends,
 but not when agy exits first: press Esc or Ctrl-C in that pane, or clear the status. Export
 `AGTERM_AGY_IGNORE_BACKGROUND=1` before starting agy to complete each turn regardless. A subagent's finish reports completed,
 even over a pending question, so the session can show completed while the main agent or another subagent still works.

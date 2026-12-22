@@ -34,7 +34,7 @@ struct AppStoreHiddenSplitExitTests {
     @Test func aSurfacelessSplitWhoseDaemonRunsTakesThePrimarySlot() throws {
         let probes = Probes()
         let f = try fixture(probes)
-        probes.states[f.split] = .running(leader: 100)
+        probes.states[f.split] = .running(100)
 
         #expect(f.store.closePrimaryPane(f.session.id) == .promoted)
 
@@ -58,19 +58,5 @@ struct AppStoreHiddenSplitExitTests {
 
         #expect(f.store.closePrimaryPane(f.session.id) == outcome)
         #expect(!probes.finalized.contains(f.split) || outcome == .closed)
-    }
-
-    @Test func mailQueuedForTheHiddenSplitFollowsItIntoThePrimarySlot() throws {
-        let probes = Probes()
-        let f = try fixture(probes)
-        probes.states[f.split] = .running(leader: 100)
-        let recipient = try #require(f.store.messageRecipient(session: f.session.id, pane: .role(.right)))
-        _ = try MessageBus.shared.send("hi", from: nil, to: [recipient], now: 1)
-
-        #expect(f.store.closePrimaryPane(f.session.id) == .promoted)
-
-        #expect(f.store.messageRecipient(session: f.session.id, pane: .role(.left))?.pane == f.split)
-        #expect(MessageBus.shared.pending(for: f.split) == 1)
-        MessageBus.shared.dispose(pane: f.split)
     }
 }

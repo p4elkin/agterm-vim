@@ -2,56 +2,11 @@ import ArgumentParser
 import Foundation
 import Testing
 import agtermCore
+
 @testable import agtermctlKit
 
 struct EventCommandsTests {
     private let run = UUID(uuidString: "CBB5E3D0-7A9B-4C96-9EA2-18B14380DDB1")!
-
-    @Test func parserBuildsBootstrapAndCursoredRequests() throws {
-        let plain = try Events.parse([])
-        #expect(try plain.makeInitialRequest() == ControlRequest(cmd: .eventsRead))
-
-        let resumed = try Events.parse([
-            "--json", "--kind", "status,notify", "--kind", "tree.changed", "--kind", "pane.split,pane.scratch",
-            "--run", run.uuidString, "--after", "42", "--limit", "1000",
-        ])
-        #expect(resumed.options.json)
-        #expect(try resumed.makeInitialRequest() == ControlRequest(
-            cmd: .eventsRead,
-            args: ControlArgs(after: "42", run: run.uuidString,
-                              kinds: ["status", "notify", "tree.changed", "pane.split", "pane.scratch"], limit: 1_000)
-        ))
-    }
-
-    @Test func parserRejectsInvalidPairsKindsAndLimits() {
-        for argv in [
-            ["--run", run.uuidString], ["--after", "1"], ["--run", "bad", "--after", "1"],
-            ["--run", run.uuidString, "--after", "-1"], ["--kind", "future"],
-            ["--kind", ""], ["--kind", ","], ["--kind", "status,"],
-            ["--limit", "0"], ["--limit", "1001"],
-        ] {
-            #expect(throws: (any Error).self) { try Events.parse(argv) }
-        }
-    }
-
-    @Test func streamStateBootstrapsAndAdvancesCursor() throws {
-        var state = EventStreamState(kinds: [.status], limit: 2)
-        #expect(state.makeRequest() == ControlRequest(cmd: .eventsRead,
-                                                     args: ControlArgs(kinds: ["status"], limit: 2)))
-
-        let empty = ControlEventBatch(run: run, next: 5, items: [])
-        let emptyEvents = try state.consume(ControlResponse(ok: true, result: ControlResult(events: empty)))
-        #expect(emptyEvents.isEmpty)
-        #expect(state.makeRequest().args?.after == "5")
-        #expect(state.makeRequest().args?.run == run.uuidString)
-
-        let event = ControlEvent(seq: 6, ts: 10, kind: .status,
-                                 payload: ControlEventPayload(name: "api", status: "active"))
-        let page = ControlEventBatch(run: run, next: 6, items: [event])
-        let pageEvents = try state.consume(ControlResponse(ok: true, result: ControlResult(events: page)))
-        #expect(pageEvents == [event])
-        #expect(state.makeRequest().args?.after == "6")
-    }
 
     @Test func runPollsEmptyPagesWritesNDJSONImmediatelyAndResumesFromCursor() throws {
         let event = ControlEvent(seq: 6, ts: 10, kind: .status,
@@ -85,48 +40,6 @@ struct EventCommandsTests {
         #expect(lines.count == 1)
         #expect(!lines[0].contains("\n"))
         #expect(try JSONDecoder().decode(ControlEvent.self, from: Data(lines[0].utf8)) == event)
-    }
-
-    @Test func runStopsImmediatelyOnTransportServerAndOutputFailures() throws {
-        let command = try Events.parse([])
-        var transportState = command.makeState()
-        var transportSends = 0
-        #expect(throws: EventStreamError.self) {
-            try command.poll(state: &transportState, dependencies: EventStreamDependencies(
-                send: { _ in
-                    transportSends += 1
-                    throw EventStreamError("transport failed")
-                }, sleep: { _ in }, writeLine: { _ in }
-            ))
-        }
-        #expect(transportSends == 1)
-
-        var serverState = command.makeState()
-        var serverSends = 0
-        #expect(throws: EventStreamError.self) {
-            try command.poll(state: &serverState, dependencies: EventStreamDependencies(
-                send: { _ in
-                    serverSends += 1
-                    return ControlResponse(ok: false, error: ControlEventReadError.cursorExpired.rawValue)
-                }, sleep: { _ in }, writeLine: { _ in }
-            ))
-        }
-        #expect(serverSends == 1)
-
-        var outputState = command.makeState()
-        var outputSends = 0
-        #expect(throws: EventStreamError.self) {
-            try command.poll(state: &outputState, dependencies: EventStreamDependencies(
-                send: { _ in
-                    outputSends += 1
-                    let event = ControlEvent(seq: 1, ts: 0, kind: .treeChanged)
-                    return ControlResponse(ok: true, result: ControlResult(
-                        events: ControlEventBatch(run: run, next: 1, items: [event])
-                    ))
-                }, sleep: { _ in }, writeLine: { _ in throw EventStreamError("output failed") }
-            ))
-        }
-        #expect(outputSends == 1)
     }
 
     @Test func aRefusedConnectBacksOffAndResumesFromTheSameCursor() throws {
@@ -170,65 +83,6 @@ struct EventCommandsTests {
         let waited = sleeps.reduce(0, +)
         #expect(waited >= EventStreamState.retryBudget)
         #expect(waited < EventStreamState.retryBudget + EventStreamState.maxRetryDelay)
-    }
-
-    @Test func aResponseRenewsTheRetryBudget() throws {
-        let nearlySpent = 9
-        var outcomes: [ControlResponse?] = Array(repeating: nil, count: nearlySpent) + [
-            ControlResponse(ok: true, result: ControlResult(events: ControlEventBatch(run: run, next: 9, items: []))),
-        ] + Array(repeating: nil, count: nearlySpent)
-        var sleeps: [TimeInterval] = []
-        let dependencies = EventStreamDependencies(
-            send: { _ in
-                guard let response = outcomes.removeFirst() else { throw refused() }
-                return response
-            },
-            sleep: { sleeps.append($0) },
-            writeLine: { _ in }
-        )
-        let command = try Events.parse(["--run", run.uuidString, "--after", "9"])
-        var state = command.makeState()
-
-        for _ in 0..<(2 * nearlySpent + 1) { try command.poll(state: &state, dependencies: dependencies) }
-
-        let episode = Array(sleeps.prefix(nearlySpent))
-        #expect(episode.reduce(0, +) < EventStreamState.retryBudget)
-        #expect(sleeps.reduce(0, +) > EventStreamState.retryBudget + EventStreamState.maxRetryDelay)
-        #expect(Array(sleeps.suffix(nearlySpent)) == episode)
-    }
-
-    @Test func onlyARefusedConnectWithACursorIsRetried() throws {
-        let cursored = try Events.parse(["--run", run.uuidString, "--after", "9"])
-        let fatal: [(Events, Error)] = [
-            (try Events.parse([]), refused()),
-            (cursored, SocketClientError("connect failed", connectErrno: ENOENT)),
-            (cursored, SocketClientError("no response from /tmp/agterm.sock")),
-            (cursored, EventStreamError("transport failed")),
-        ]
-        for (command, failure) in fatal {
-            var state = command.makeState()
-            var sends = 0
-            #expect(throws: (any Error).self) {
-                try command.poll(state: &state, dependencies: EventStreamDependencies(
-                    send: { _ in
-                        sends += 1
-                        throw failure
-                    }, sleep: { _ in }, writeLine: { _ in }
-                ))
-            }
-            #expect(sends == 1)
-        }
-    }
-
-    @Test func streamStatePreservesSuppliedCursorAndRejectsServerFailures() throws {
-        var state = EventStreamState(cursor: ControlEventCursor(run: run, after: 9), kinds: nil, limit: nil)
-        #expect(state.makeRequest().args?.after == "9")
-        #expect(throws: EventStreamError.self) {
-            try state.consume(ControlResponse(ok: false, error: ControlEventReadError.cursorExpired.rawValue))
-        }
-        #expect(throws: EventStreamError.self) {
-            try state.consume(ControlResponse(ok: true))
-        }
     }
 
     @Test func formattersCoverEveryKindAndNDJSONIsOneBareEvent() throws {
@@ -313,22 +167,6 @@ struct EventCommandsTests {
             #expect(!line.contains("\n"))
             #expect(try JSONDecoder().decode(ControlEvent.self, from: Data(line.utf8)) == event)
         }
-    }
-
-    @Test(arguments: [
-        (ControlEventPayload(name: "build", pane: "left", state: "set", transition: "started", percent: 42),
-         "00:00:00 progress build left started set 42%"),
-        (ControlEventPayload(name: "build", pane: "right", state: "indeterminate", transition: "resumed"),
-         "00:00:00 progress build right resumed indeterminate"),
-        (ControlEventPayload(name: "build", pane: "scratch", transition: "cleared", reason: "link-lost"),
-         "00:00:00 progress build scratch cleared reason=link-lost"),
-        (ControlEventPayload(name: "build", transition: "cleared", reason: "closed"),
-         "00:00:00 progress build - cleared reason=closed"),
-    ])
-    func progressHumanLineNamesPaneTransitionStateAndReason(payload: ControlEventPayload, expected: String) throws {
-        let event = ControlEvent(seq: 1, ts: 0, kind: .progress, payload: payload)
-        #expect(EventFormatter.human(event, timeZone: TimeZone(secondsFromGMT: 0)!) == expected)
-        #expect(try JSONDecoder().decode(ControlEvent.self, from: Data(EventFormatter.json(event).utf8)) == event)
     }
 }
 

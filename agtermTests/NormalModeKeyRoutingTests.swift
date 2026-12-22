@@ -299,8 +299,7 @@ final class NormalModeKeyRoutingTests: XCTestCase {
         // the HUD has to be an APPEARANCE on the remembered target, or the key would read as an arrival and
         // this would pass however `programOverlayOwnsKeyboard` answers.
         XCTAssertTrue(runner.handleKeyDown(try keyDown("q", keyCode: 12), in: window))
-        XCTAssertTrue(store.openHud(session.id, command: "true", spec: HudSpec(message: "working"),
-                                    file: (NSTemporaryDirectory() as NSString).appendingPathComponent("hud-body"),
+        XCTAssertTrue(store.openHud(session.id, spec: HudSpec(message: "working"),
                                     size: HudPanelSize(widthPercent: 40, heightPercent: 20)))
 
         XCTAssertTrue(runner.handleKeyDown(try keyDown("s", keyCode: 1), in: window),

@@ -105,6 +105,22 @@ public enum RemotePresentationConnection: Equatable, Sendable {
     case unsupported
     case failed(String)
 
+    /// agentRefusedReason closes a stream whose login the SSH agent refused to sign. It waits for an explicit
+    /// retry, since each automatic one is another prompt from a confirming agent.
+    public static let agentRefusedReason = "the SSH agent refused to sign the login"
+
+    /// refusalMarkers are the stderr lines `refusedByAgent` needs, so a reader can keep just those.
+    public static let refusalMarkers = ["agent refused operation", "Permission denied ("]
+
+    /// refusedByAgent says ssh's exit status and stderr show a login failed by an agent refusal. The denial line
+    /// matters too: without it the refusal was one key declined before another got in.
+    public static func refusedByAgent(exitStatus: Int32, stderr: [String]) -> Bool {
+        exitStatus == 255 && refusalMarkers.allSatisfy { marker in stderr.contains { $0.contains(marker) } }
+    }
+
+    /// pausesStream says the stream stopped retrying and waits for `session.reconnect`.
+    public var pausesStream: Bool { self == .failed(Self.agentRefusedReason) }
+
     /// What a remote row tells the user while its stream is not up, nil when there is nothing to say. Read
     /// from the state itself, so the notice clears the moment the stream is back. An origin too old for the
     /// stream gets none: nothing the user does here changes it.
@@ -113,7 +129,8 @@ public enum RemotePresentationConnection: Equatable, Sendable {
         case .connected, .unsupported: return nil
         case .connecting: return "Connecting to \(host) for status, context, notifications, dialogs and overlays"
         case .failed(let reason):
-            return "Lost the connection to \(host) (\(reason)), retrying. Close and reattach the session to retry now."
+            return "Lost the connection to \(host) (\(reason)), retrying. "
+                + "Choose Retry Connection from the session's menu to retry now."
         }
     }
 }
@@ -124,13 +141,9 @@ public struct RemotePresentationState: Equatable, Sendable {
     public var connection: RemotePresentationConnection
     public var mode: PresentationMode = .mirror
     public var rowState: RemoteRowState = .attached
-    /// True from a rename made on this Mac until the origin echoes it. The row book keeps it, so a rename
-    /// made while the stream was down goes out with the next snapshot, even after a relaunch.
-    public internal(set) var namePending = false
-    /// The renames sent and not yet echoed, oldest first. The origin echoes each in order, so an echo
-    /// acknowledges the head only: matching text alone would let the echo of an earlier rename to the same
-    /// name end a later one still in flight.
-    var namesInFlight: [String?] = []
+    /// streamPaused is set while the stream waits for an explicit retry after the agent refused its login. Kept
+    /// apart from `connection`, which a page row's page channel also writes.
+    public internal(set) var streamPaused = false
     public internal(set) var layout: PresentationLayout?
     /// originEnded is set once the origin said it removed the session for good. Unlike `Session.ended`, which a
     /// catalog or headless row keeps, the row itself is on its way out.

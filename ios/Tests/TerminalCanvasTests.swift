@@ -1,3 +1,4 @@
+import agtermCore
 import Foundation
 import Testing
 import UIKit
@@ -5,79 +6,133 @@ import UIKit
 
 @MainActor
 struct TerminalCanvasTests {
-    @Test func onlyRowsWhoseCellsChangedAreBuiltAgain() {
-        let terminal = VTerminal(cols: 20, rows: 4)
-        terminal.feed(Data("one\r\ntwo\r\nthree".utf8))
-        let canvas = TerminalCanvas()
-
-        canvas.prepare(terminal.frame())
-        #expect(canvas.rowBuilds == 4)
-        canvas.prepare(terminal.frame())
-        #expect(canvas.rowBuilds == 4)
-
-        terminal.feed(Data(" more".utf8))
-        canvas.prepare(terminal.frame())
-        #expect(canvas.rowBuilds == 5)
-    }
-
-    @Test func theSameTerminalAgainKeepsTheCacheAndANewOneDropsItAndTheSelection() {
-        let terminal = VTerminal(cols: 20, rows: 3)
-        let canvas = TerminalCanvas()
-        canvas.terminal = terminal
-        canvas.prepare(terminal.frame())
-        canvas.selection = TerminalSelection(anchor: .init(x: 0, y: 0), end: .init(x: 3, y: 0))
-
-        canvas.terminal = terminal
-        canvas.prepare(terminal.frame())
-        #expect(canvas.rowBuilds == 3)
-        #expect(canvas.selection != nil)
-
-        let fresh = VTerminal(cols: 20, rows: 3)
-        canvas.terminal = fresh
-        canvas.prepare(fresh.frame())
-        #expect(canvas.rowBuilds == 6)
-        #expect(canvas.selection == nil)
-    }
-
     @Test func aSelectionOutsideAShrunkGridDrawsWithoutTrapping() {
         let terminal = VTerminal(cols: 10, rows: 20)
         let canvas = TerminalCanvas()
         canvas.terminal = terminal
         canvas.selection = TerminalSelection(anchor: .init(x: 1, y: 18), end: .init(x: 5, y: 19))
         terminal.resize(cols: 10, rows: 4)
-        canvas.frame = CGRect(x: 0, y: 0, width: 100, height: 60)
+        canvas.place(in: CGSize(width: 100, height: 60))
 
         _ = UIGraphicsImageRenderer(size: canvas.bounds.size).image { _ in canvas.draw(canvas.bounds) }
 
         #expect(canvas.selection?.spans(cols: 10, rows: 4).isEmpty == true)
     }
 
-    @Test func aNewSizeWidensTheCellAndRebuildsEveryRow() {
-        let terminal = VTerminal(cols: 20, rows: 3)
-        let canvas = TerminalCanvas()
-        canvas.prepare(terminal.frame())
-        let cell = canvas.cell
+    // text a program colored for a light terminal was drawn black on the phone's black
+    @Test func programColorsStayVisibleInThePhonesOwnLookOnly() throws {
+        let screen = TerminalScreen(cols: 4, rows: 1)
+        screen.feed(Data("\u{1b}[?25l\u{1b}[38;2;0;0;0mMMMM".utf8))
+        #expect(try brightest(screen) > 0x80)
 
-        canvas.size = 14
-        canvas.prepare(terminal.frame())
+        screen.feed(Data("\r\u{1b}[48;2;0;0;0mMMMM".utf8))
+        #expect(try brightest(screen) == 0)
 
-        #expect(canvas.cell.width > cell.width)
-        #expect(canvas.rowBuilds == 6)
+        screen.feed(Data("\r\u{1b}[49mMMMM".utf8))
+        screen.appearance = PresentationAppearance(foreground: "#ffffff", background: "#000000", cursor: nil, palette: [], cursorStyle: nil,
+                                                   cursorBlink: nil)
+        #expect(try brightest(screen) == 0)
     }
 
-    @Test(arguments: [(nil, 11), (14.4, 14), (3, 8), (40, 20)] as [(Double?, CGFloat)])
-    func theStoredSizeDefaultsTo11AndStaysInRange(stored: Double?, size: CGFloat) throws {
-        let defaults = try #require(UserDefaults(suiteName: "canvas-\(UUID().uuidString)"))
-        if let stored { defaults.set(stored, forKey: "terminalFontSize") }
-        #expect(TerminalFontSize.stored(in: defaults) == size)
+    // the phone's palette draws colors 7 and 8 in one gray
+    @Test func onlyTextSentInItsBackgroundsOwnColorIsHidden() {
+        let screen = TerminalScreen(cols: 2, rows: 1)
+        screen.feed(Data("\u{1b}[37;100mA\u{1b}[90;100mB".utf8))
+        let cells = screen.terminal.frame().cells[0]
+        #expect(cells[0].fg == cells[0].bg)
+        #expect(cells.map(\.blended) == [false, true])
     }
 
-    @Test func aCellLocationMapsToItsViewportCellWithinTheGrid() {
+    @Test func aPannedGridFollowsTheCursorAboveTheKeyboardAndHitsTheCellUnderTheFinger() {
+        let screen = TerminalScreen(cols: 200, rows: 50)
+        screen.feed(Data("\u{1b}[50;190H".utf8))
         let canvas = TerminalCanvas()
-        canvas.terminal = VTerminal(cols: 10, rows: 4)
-        let cell = canvas.cell
+        canvas.terminal = screen.terminal
+        canvas.place(in: CGSize(width: canvas.cell.width * 40, height: canvas.cell.height * 20))
+        canvas.pans = true
+        canvas.visibleHeight = canvas.cell.height * 10
+        canvas.follows = true
 
-        #expect(canvas.point(at: CGPoint(x: cell.width * 2.5, y: cell.height * 1.5)) == .init(x: 2, y: 1))
-        #expect(canvas.point(at: CGPoint(x: -5, y: 10_000)) == .init(x: 0, y: 3))
+        _ = UIGraphicsImageRenderer(size: canvas.bounds.size).image { _ in canvas.draw(canvas.bounds) }
+
+        #expect(canvas.point(at: CGPoint(x: canvas.bounds.width - 1, y: canvas.cell.height * 11 - 1)) == .init(x: 189, y: 49))
+        #expect(canvas.point(at: CGPoint(x: 0, y: canvas.cell.height)) == .init(x: 150, y: 40))
+    }
+
+    private static let placeholderCells = "\u{1b}[38;2;0;0;42m\r\n \u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\r\n \u{10EEEE}\u{30D}\u{305}\u{10EEEE}\u{30D}\u{30D}\u{1b}[39m"
+
+    private func place(_ png: Data) -> String { "\u{1b}_Ga=T,U=1,q=2,f=100,i=42,c=2,r=2;\(png.base64EncodedString())\u{1b}\\" }
+
+    private func color(_ screen: TerminalScreen, x: CGFloat, row: CGFloat) throws -> [UInt8] {
+        let canvas = TerminalCanvas()
+        canvas.terminal = screen.terminal
+        canvas.place(in: CGSize(width: canvas.cell.width * 4, height: canvas.cell.height * 4))
+        let image = UIGraphicsImageRenderer(size: canvas.bounds.size).image { _ in canvas.draw(canvas.bounds) }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try #require(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        // the canvas starts one row above the grid
+        context.draw(try #require(image.cgImage), in: CGRect(x: -x * canvas.cell.width, y: (row + 1) * canvas.cell.height - canvas.bounds.height,
+                                                             width: canvas.bounds.width, height: canvas.bounds.height))
+        return Array(pixel[0..<3])
+    }
+
+    @Test func anInlineImageFillsItsPlaceholderCellsUpright() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let quarters = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 32), format: format).pngData { context in
+            for (color, x, y) in [(UIColor.red, 0, 0), (.green, 8, 0), (.blue, 0, 16), (.white, 8, 16)] {
+                color.setFill()
+                context.fill(CGRect(x: x, y: y, width: 8, height: 16))
+            }
+        }
+        let screen = TerminalScreen(cols: 4, rows: 4)
+        screen.feed(Data("\u{1b}[?25l\(place(quarters))\(Self.placeholderCells)".utf8))
+
+        #expect(try color(screen, x: 1.5, row: 1.5) == [255, 0, 0])
+        #expect(try color(screen, x: 2.5, row: 1.5) == [0, 255, 0])
+        #expect(try color(screen, x: 1.5, row: 2.5) == [0, 0, 255])
+        #expect(try color(screen, x: 2.5, row: 2.5) == [255, 255, 255])
+        #expect(try color(screen, x: 0.5, row: 1.5) == [0, 0, 0])
+        // one draw, not one for each cell row
+        #expect(screen.terminal.frame().images.map(\.rect) == [CGRect(x: 1, y: 1, width: 2, height: 2)])
+    }
+
+    // Claude Code's Jump to bottom covers part of one row of an image while it scrolls
+    @Test func textOverPartOfAnImagesRowLeavesTheRestOfTheImage() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let red = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 32), format: format).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 16, height: 32))
+        }
+        let screen = TerminalScreen(cols: 4, rows: 4)
+        screen.feed(Data("\u{1b}[?25l\(place(red))\(Self.placeholderCells)\u{1b}[3;3H ".utf8))
+
+        #expect(screen.terminal.frame().images.map(\.rect) == [CGRect(x: 1, y: 1, width: 2, height: 1), CGRect(x: 1, y: 2, width: 1, height: 1)])
+        #expect(try color(screen, x: 2.5, row: 1.5) == [255, 0, 0])
+        #expect(try color(screen, x: 1.5, row: 2.5) == [255, 0, 0])
+        #expect(try color(screen, x: 2.5, row: 2.5) == [0, 0, 0])
+    }
+
+    @Test func placeholderCellsWithoutTheirImageDrawNothing() throws {
+        let screen = TerminalScreen(cols: 4, rows: 4)
+        screen.feed(Data("\u{1b}[?25l\(place(Data("not a png".utf8)))\(Self.placeholderCells)".utf8))
+
+        #expect(try brightest(screen, rows: 4) == 0)
+        #expect(screen.terminal.frame().images.isEmpty)
+    }
+
+    private func brightest(_ screen: TerminalScreen, rows: CGFloat = 1) throws -> UInt8 {
+        let canvas = TerminalCanvas()
+        canvas.terminal = screen.terminal
+        canvas.place(in: CGSize(width: canvas.cell.width * 4, height: canvas.cell.height * rows))
+        let (width, height) = (Int(canvas.bounds.width), Int(canvas.bounds.height))
+        let image = UIGraphicsImageRenderer(size: canvas.bounds.size).image { _ in canvas.draw(canvas.bounds) }
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        let context = try #require(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(try #require(image.cgImage), in: CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(pixels.max())
     }
 }

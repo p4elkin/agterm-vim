@@ -13,7 +13,8 @@ extension AppStore {
             return session.attachedOrigin.map {
                 AttachedSessionSnapshot(index: index, session: attachedSessionSnapshot(session), origin: $0,
                                         followedCompanions: session.followedCompanions.isEmpty ? nil : session.followedCompanions.sorted(),
-                                        companionsBaselined: session.companionsBaselined ? true : nil)
+                                        companionsBaselined: session.companionsBaselined ? true : nil, originName: session.mirroredName,
+                                        snoozeWaiting: session.snoozeEpisode ? true : nil)
             }
         }
         return rows.isEmpty ? nil : rows
@@ -23,14 +24,16 @@ extension AppStore {
         let split = session.content == .terminal && session.hasSplit
         return SessionSnapshot(id: session.id, paneIdentity: session.content == .terminal ? session.paneIdentity : nil,
                                splitPaneIdentity: split ? session.splitPaneIdentity : nil, customName: session.customName,
-                               cwd: Self.attachedCwd, isSplit: split ? session.isSplit : nil, hasSplit: split ? true : nil,
+                               cwd: session.effectiveCwd, isSplit: split ? session.isSplit : nil, hasSplit: split ? true : nil,
                                splitAxis: split ? session.splitAxis : nil, fontSize: session.fontSize,
                                splitRatio: split ? session.splitRatio : nil, flagged: session.flagged,
                                backgroundWatermark: session.backgroundWatermark,
                                paneBackgrounds: session.paneBackgrounds.persisted, context: session.context,
                                lastSelectedAt: session.lastSelectedAt?.timeIntervalSince1970, tint: session.tint,
                                parentID: session.parentID, collapsed: session.isExpanded ? nil : true,
-                               ended: session.ended ? true : nil)
+                               ended: session.ended ? true : nil,
+                               snoozedUntil: session.snooze?.until.timeIntervalSince1970,
+                               snoozeMode: session.snooze?.mode.rawValue)
     }
 
     /// attachedSession rebuilds a saved attached row. A terminal row comes back asleep, with no line, lead or lease, when
@@ -43,7 +46,7 @@ extension AppStore {
         let binding = origin.binding
         let splitIdentity = page || snapshot.hasSplit != true ? nil : snapshot.splitPaneIdentity
         let hasSplit = splitIdentity.flatMap(binding.daemon(forLocalPane:)) != nil
-        let session = Session(id: snapshot.id, initialCwd: Self.attachedCwd, customName: snapshot.customName,
+        let session = Session(id: snapshot.id, initialCwd: snapshot.cwd, customName: snapshot.customName,
                               paneIdentity: snapshot.paneIdentity ?? UUID(), splitPaneIdentity: hasSplit ? splitIdentity : nil,
                               remoteHost: origin.host, remoteSessionID: origin.sessionID, content: page ? .page : .terminal)
         session.hasSplit = hasSplit
@@ -57,6 +60,8 @@ extension AppStore {
         session.parentID = snapshot.parentID
         session.isExpanded = !(snapshot.collapsed ?? false)
         session.lastSelectedAt = snapshot.lastSelectedAt.map(Date.init(timeIntervalSince1970:))
+        session.snooze = snapshot.restoredSnooze
+        session.snoozeEpisode = saved.snoozeWaiting == true
         session.backgroundWatermark = snapshot.backgroundWatermark
         session.paneBackgrounds = PaneBackgrounds(left: snapshot.paneBackgrounds?.left,
                                                   right: hasSplit ? snapshot.paneBackgrounds?.right : nil)
@@ -64,6 +69,11 @@ extension AppStore {
         session.awaitsOriginCheck = true
         session.followedCompanions = Set(saved.followedCompanions ?? [])
         session.companionsBaselined = saved.companionsBaselined == true
+        // a pre-stream binding never hears from its origin again, so a name saved under a later build is dropped
+        if session.mirrorsOriginName, binding.presentationVersion != nil {
+            session.mirroredName = saved.originName
+            session.dropCopiedName()
+        }
         guard !page else {
             // a Mac's page row has no full stream (a root only observes membership), so its row says it waits for the
             // page until the origin hands it over
@@ -126,6 +136,17 @@ extension AppStore {
     }
     #endif
 
+    /// adoptOriginCwd updates attached row `id`'s primary-pane fallback directory until that pane reports its own.
+    public func adoptOriginCwd(_ cwd: String, forSession id: UUID) {
+        guard let session = session(withID: id), session.attachedOrigin != nil, session.currentCwd == nil else { return }
+        let path = TerminalText.sanitized(cwd)
+        guard !path.isEmpty, path != session.initialCwd else { return }
+        let shown = session.displayName
+        session.initialCwd = path
+        save()
+        if shown != session.displayName { scheduleTreeChanged() }
+    }
+
     /// closeEndedAttachedRow closes row `id`, attached from another host, once its origin no longer has the session. Its
     /// companions stay, at the top level, and nothing goes to Recent Closed.
     public func closeEndedAttachedRow(_ id: UUID) {
@@ -146,6 +167,5 @@ extension AppStore {
         return placed
     }
 
-    private static var attachedCwd: String { FileManager.default.homeDirectoryForCurrentUser.path }
     #endif
 }

@@ -116,7 +116,9 @@ public struct PhonePushBook: Sendable {
 }
 
 /// PhonePush sends the paired phones one alert per waiting episode of a session: from its first held question or first
-/// turn into `blocked` until it has no hold and is not blocked. Only this host's own statuses and holds reach it.
+/// turn into `blocked` until it has no hold and is not blocked. Only this host's own statuses and holds reach it. While
+/// a Mac is in use the alert waits, and goes out once none is, if the episode still runs. Within `repeatQuiet` of a
+/// session's last alert only a new held question alerts it again.
 @MainActor
 public final class PhonePush {
     /// Target is the pane an alert points the phone at, built by the store while the session is live and no phone has
@@ -153,19 +155,33 @@ public final class PhonePush {
 
     /// blockedLife is how long an alert for a blocked session stays deliverable, in seconds.
     static let blockedLife = 600
+    /// repeatQuiet is how long after an alert a session's next episode stays unannounced unless it holds a new
+    /// question: a replacing notification still sounds the phone.
+    static let repeatQuiet: TimeInterval = 600
     /// nameLimit is the relay's cap on a name, in UTF-16 units.
     static let nameLimit = 64
-    /// inFlightLimit bounds alerts being sent; an episode past it goes unannounced.
+    /// inFlightLimit bounds alerts being sent; an episode arriving past it goes unannounced, one held back waits.
     static let inFlightLimit = 8
+    /// awayCheck is how often episodes waiting for the user to leave every Mac look again.
+    static let awayCheck: Duration = .seconds(5)
 
     private struct Episode {
         var blocked: Bool
         let generation: Int
+        /// muted is an episode `repeatQuiet` silenced; a hold arriving during it tries again.
+        var muted = false
+        /// waitsForAway rebuilds the target of an alert held back while a Mac was in use.
+        var waitsForAway: (@MainActor () -> Target?)?
     }
 
     private var episodes: [UUID: Episode] = [:]
+    /// lastAlerts is each session's latest alert the relay accepted; sending holds the alerts still in flight by send.
+    private var lastAlerts: [UUID: (at: Date, question: String?)] = [:]
+    private var sending: [Int: (session: UUID, question: String?)] = [:]
+    private var sends = 0
     private var generation = 0
     private var inFlight = 0
+    private var awayWatch: Task<Void, Never>?
     private let book: PhonePushBook
     private let phones: AuthorizedPhones
     private let hostName: String
@@ -180,7 +196,11 @@ public final class PhonePush {
     /// paneQuiet is the host's check that nobody views a session's pane; a host whose check waits on I/O does that
     /// off the main actor.
     public var paneQuiet: @MainActor (UUID, UUID) async -> Bool = { _, _ in false }
-    /// settled runs after each new episode's alert is sent or dropped; tests wait on it.
+    /// away is the host's check that no Mac is in use: neither this one, when it is a Mac, nor one viewing its sessions.
+    public var away: @MainActor () -> Bool = { true }
+    /// pause waits between away checks; tests replace it.
+    var pause: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// settled runs after each alert attempt is sent or dropped, never for one waiting on `away`; tests wait on it.
     var settled: (() -> Void)?
 
     public init(book: PhonePushBook, phones: AuthorizedPhones, hostName: String, now: @escaping () -> Date = Date.init,
@@ -192,25 +212,78 @@ public final class PhonePush {
         self.now = now
     }
 
-    /// waiting is a hold or a `blocked` status in `session`. The first of an episode alerts the phones when `target`
-    /// builds one both before and after the host's `paneQuiet`, for the same pane, and the episode is still the same.
-    /// An episode past `inFlightLimit` goes unannounced, so a burst starts no unbounded view checks.
-    func waiting(_ session: UUID, blocked: Bool, target: @escaping @MainActor () -> Target?) {
+    /// waiting is a hold or a `blocked` status in `session`. The first of an episode, or a hold in a muted one, alerts the
+    /// phones when no Mac is in use, `target` builds one both before and after the host's `paneQuiet`, for the same pane,
+    /// the episode is still the same, and it repeats no recent alert (`repeatQuiet`). An episode arriving past
+    /// `inFlightLimit` goes unannounced, so a burst starts no unbounded view checks.
+    /// A `held` session (its snooze holds delivery) keeps its episode but attempts nothing, so an unsnooze replays no
+    /// alert for it.
+    func waiting(_ session: UUID, blocked: Bool, held: Bool = false, target: @escaping @MainActor () -> Target?) {
         if var episode = episodes[session] {
             episode.blocked = episode.blocked || blocked
+            let retry = episode.muted && !blocked && !held
+            if retry { episode.muted = false }
             episodes[session] = episode
+            if retry { attempt(session, target: target) }
             return
         }
         generation += 1
-        let episode = generation
-        episodes[session] = Episode(blocked: blocked, generation: episode)
+        episodes[session] = Episode(blocked: blocked, generation: generation)
+        if !held { attempt(session, target: target) }
+    }
+
+    /// suppress drops `session`'s alert that waits for the user to leave every Mac, and one still checking its pane,
+    /// keeping the episode: its delivery became held, and an unsnooze must not send it late.
+    func suppress(_ session: UUID) {
+        guard let episode = episodes[session] else { return }
+        generation += 1
+        episodes[session] = Episode(blocked: episode.blocked, generation: generation, muted: episode.muted)
+    }
+
+    private func attempt(_ session: UUID, target: @escaping @MainActor () -> Target?) {
+        guard let episode = episodes[session]?.generation else { return }
+        guard away() else { return waitForAway(session, target: target) }
         guard inFlight < Self.inFlightLimit else { return }
         inFlight += 1
         Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let first = target(), await paneQuiet(session, first.pane), episodes[session]?.generation == episode,
-                  let current = target(), current.pane == first.pane, let window = windowOf(session) else { return release() }
+            guard let first = target() else { return release() }
+            let quiet = await paneQuiet(session, first.pane)
+            guard episodes[session]?.generation == episode, let current = target(), current.pane == first.pane,
+                  let window = windowOf(session) else { return release() }
+            guard away() else {
+                inFlight -= 1
+                return waitForAway(session, target: target)
+            }
+            guard quiet else { return release() }
+            guard !repeats(current) else {
+                episodes[session]?.muted = true
+                return release()
+            }
             announce(current, window: window)
+        }
+    }
+
+    /// waitForAway holds `session`'s alert until no Mac is in use, checking every `awayCheck` while any alert waits.
+    private func waitForAway(_ session: UUID, target: @escaping @MainActor () -> Target?) {
+        episodes[session]?.waitsForAway = target
+        guard awayWatch == nil else { return }
+        awayWatch = Task { @MainActor [weak self] in
+            while let pause = self?.pause {
+                await pause(Self.awayCheck)
+                guard let self, !Task.isCancelled else { return }
+                let waiting = episodes.compactMap { id, episode in episode.waitsForAway.map { (id, episode.generation, $0) } }
+                if waiting.isEmpty {
+                    awayWatch = nil
+                    return
+                }
+                guard away() else { continue }
+                for (id, _, target) in waiting.sorted(by: { $0.1 < $1.1 }) {
+                    guard inFlight < Self.inFlightLimit else { break }
+                    episodes[id]?.waitsForAway = nil
+                    attempt(id, target: target)
+                }
+            }
         }
     }
 
@@ -224,6 +297,21 @@ public final class PhonePush {
     /// forget ends `session`'s episode as it leaves the store, so its next wait after an undo alerts again.
     func forget(_ session: UUID) {
         episodes[session] = nil
+        lastAlerts[session] = nil
+        sending = sending.filter { $0.value.session != session }
+    }
+
+    private func repeats(_ target: Target) -> Bool {
+        let covers = { (question: String?) in target.question == nil || target.question == question }
+        if sending.values.contains(where: { $0.session == target.session && covers($0.question) }) { return true }
+        guard let last = lastAlerts[target.session], now().timeIntervalSince(last.at) < Self.repeatQuiet else { return false }
+        return covers(last.question)
+    }
+
+    private func record(_ session: UUID, send id: Int, at: Date, question: String?, sent: Bool) {
+        guard sending.removeValue(forKey: id) != nil, sent, lastAlerts[session].map({ $0.at <= at }) ?? true else { return }
+        lastAlerts = lastAlerts.filter { at.timeIntervalSince($0.value.at) < Self.repeatQuiet }
+        lastAlerts[session] = (at, question)
     }
 
     private func endIfIdle(_ session: UUID) {
@@ -232,6 +320,10 @@ public final class PhonePush {
     }
 
     private func announce(_ target: Target, window: UUID) {
+        let at = now()
+        sends += 1
+        let id = sends
+        sending[id] = (target.session, target.question)
         let expiresIn = target.expires.map { Int($0.timeIntervalSince(now()).rounded(.down)) } ?? Self.blockedLife
         let template = Alert(registration: "", hostName: hostName, sessionName: Self.clipped(target.sessionName),
                              window: window.uuidString.lowercased(), session: target.session.uuidString.lowercased(),
@@ -239,8 +331,12 @@ public final class PhonePush {
                              expiresIn: min(max(expiresIn, 1), 3600))
         let (book, phones, send) = (book, phones, send)
         Task.detached {
-            await Self.deliver(template, book: book, phones: phones, send: send)
-            await MainActor.run { [weak self] in self?.release() }
+            let sent = await Self.deliver(template, book: book, phones: phones, send: send)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                record(target.session, send: id, at: at, question: target.question, sent: sent)
+                release()
+            }
         }
     }
 
@@ -249,16 +345,24 @@ public final class PhonePush {
         settled?()
     }
 
-    private nonisolated static func deliver(_ template: Alert, book: PhonePushBook, phones: AuthorizedPhones, send: Sender) async {
-        guard let first = try? book.reconciled(phones: phones) else { return }
+    /// deliver reports whether the relay accepted the alert for any phone.
+    private nonisolated static func deliver(_ template: Alert, book: PhonePushBook, phones: AuthorizedPhones,
+                                            send: Sender) async -> Bool {
+        guard let first = try? book.reconciled(phones: phones) else { return false }
+        var sent = false
         for key in first.keys.sorted() {
             // a phone removed or re-enrolled while an earlier send waited gets the book's current word
             guard let registration = try? book.reconciled(phones: phones)[key] else { continue }
             let alert = Alert(registration: registration, hostName: template.hostName, sessionName: template.sessionName,
                               window: template.window, session: template.session, pane: template.pane,
                               question: template.question, expiresIn: template.expiresIn)
-            if await send(alert) == .unregistered { try? book.clear(key, sent: registration) }
+            switch await send(alert) {
+            case .sent: sent = true
+            case .unregistered: try? book.clear(key, sent: registration)
+            case .failed: break
+            }
         }
+        return sent
     }
 
     /// clipped makes `name` fit the relay: control characters become spaces and it ends at a character boundary within

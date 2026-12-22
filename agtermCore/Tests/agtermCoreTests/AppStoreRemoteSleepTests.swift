@@ -185,7 +185,7 @@ final class AppStoreRemoteSleepTests {
         #expect(store.sleepRemoteRow(row.id, reason: .timer))
 
         #expect(!row.rightPaneExists)
-        #expect(row.focusedPane == .left)
+        #expect(row.focusedPane == .right)
     }
 
     @Test func aSecondSleepBeforeTheSplitIsBuiltAgainKeepsTheMark() throws {

@@ -375,7 +375,7 @@ const loadPage = ({agentNotes = [], noteKinds = false, storage = new Map(), inbo
     const kids = new Map();
     const e = {innerHTML: '', textContent: '', value: '', hidden: false, disabled: false, dataset: {}, style: {setProperty() {}},
       classList: {toggle() {}, add() {}, remove() {}, contains: () => false}, addEventListener() {}, prepend() {},
-      append() {}, focus() {}, remove() {}, scrollIntoView() {}, children: []};
+      append() {}, focus() {}, remove() {}, scrollIntoView() {}, setAttribute() {}, removeAttribute() {}, children: []};
     e.appendChild = (c) => { e.children.push(c); return c; };
     e.querySelector = (sel) => { if (!kids.has(sel)) kids.set(sel, el()); return kids.get(sel); };
     return e;
@@ -396,6 +396,7 @@ const loadPage = ({agentNotes = [], noteKinds = false, storage = new Map(), inbo
     localStorage: {getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k)},
     location: {pathname: '/t/x'},
+    matchMedia: () => ({matches: false, addEventListener: () => {}}),
     setTimeout: (fn, ms) => { timers.push({fn, ms}); return timers.length; },
     clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].fn = null; },
     // the bridge: each request waits for the test to answer it, in order

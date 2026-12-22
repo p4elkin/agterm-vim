@@ -20,25 +20,18 @@ struct TerminalInputTests {
         #expect(TerminalInput.writes(text, enter: Data("\r".utf8)).map { String(decoding: $0, as: UTF8.self) } == writes)
     }
 
-    @Test func eachKeyIsItsOwnWrite() {
+    @Test(arguments: [("c", "", "\u{3}"), ("C", "", "\u{3}"), ("с", "", "с"), ("é", "", "é"),
+                      ("\n", "\u{1b}[>1u", "\u{1b}[13;5u")])
+    func aLatchedCtrlChordsTheNextASCIIKeyAndTypesAnyOtherCharacter(typed: String, modes: String, sent: String) {
         let writes = Box()
-        let input = input(VTerminal(cols: 20, rows: 5), writes)
-
-        input.insert(String(repeating: "x", count: 300) + "\n")
-        input.key(.up)
-
-        #expect(writes.items == [String(repeating: "x", count: 300), "\r", "\u{1b}[A"])
-    }
-
-    @Test func ctrlLatchesForOneLetterOnly() {
-        let writes = Box()
-        let input = input(VTerminal(cols: 20, rows: 5), writes)
+        let terminal = VTerminal(cols: 20, rows: 5)
+        terminal.feed(Data(modes.utf8))
+        let input = input(terminal, writes)
 
         input.ctrlLatched = true
-        input.insert("c")
-        input.insert("c")
+        input.insert(typed)
 
-        #expect(writes.items == ["\u{3}", "c"])
+        #expect(writes.items == [sent])
         #expect(!input.ctrlLatched)
     }
 
@@ -49,7 +42,7 @@ struct TerminalInputTests {
         input.send = nil
 
         input.insert("lost\n")
-        input.paste("lost")
+        #expect(input.paste("lost") == .closed)
         input.send = send
         input.insert("kept")
 
@@ -59,12 +52,8 @@ struct TerminalInputTests {
     @Test func anUnsafePasteSendsNothingAndSaysSo() {
         let writes = Box()
         let input = input(VTerminal(cols: 20, rows: 5), writes)
-        var refusals = 0
-        input.refused = { refusals += 1 }
 
-        input.paste("ls\nrm x")
-
+        #expect(input.paste("ls\nrm x") == .refused)
         #expect(writes.items.isEmpty)
-        #expect(refusals == 1)
     }
 }

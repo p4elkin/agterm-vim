@@ -113,10 +113,8 @@ publishes an empty body with only a warning on stderr.
   the `idea.load.plugins.id` line of its `config/idea.vmoptions`.
 - A remote row keeps its name across a relaunch, and the name is shared with the origin: renaming the row
   on the Mac renames the session on the origin, and a rename on the origin (for example by a script that
-  names a new session) reaches every Mac attached to it. A rename made while disconnected is sent when the
-  stream returns. A row the origin never named no longer keeps the origin's cwd basename as a fixed name.
-  `session rename`, `session new --name` and `zmx new --name` now reject a name over 1024 UTF-8 bytes,
-  the new limit on a session's name.
+  names a new session) reaches every Mac attached to it. A rename needs a connected stream and this
+  Mac presenting the session; else it is refused with the reason. A row the origin never named no longer keeps the origin's cwd basename as a fixed name.
   Both the Mac and the origin need this build. A name set only on the Mac before the upgrade is not carried
   over: the older build never saved it, so rename such rows on the origin before upgrading.
 

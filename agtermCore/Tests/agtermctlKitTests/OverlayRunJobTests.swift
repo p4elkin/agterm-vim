@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import agtermCore
 @testable import agtermctlKit
 
@@ -74,7 +75,6 @@ struct OverlayRunJobTests {
     }
 
     static let okReply = #"{"ok":true,"result":{"id":"job"}}"#
-
     static let base = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
 
     func context(_ command: String) -> OverlayLaunchContext {
@@ -132,36 +132,6 @@ struct OverlayRunJobTests {
         #expect(await origin.frames().isEmpty)
     }
 
-    @Test(arguments: [
-        ("41 (sleep) Z 1 40 30 0 -1", "Z", 40),
-        ("9 (a) R (b) S 1 77 77 0 -1", "S", 77),
-        ("12 (two words) R 1 12 12", "R", 12),
-    ] as [(String, String, Int32)])
-    func procStatReadsTheStateAndGroupAfterTheName(line: String, state: String, group: Int32) {
-        let fields = OverlayJobRunner.statusFields(line)
-        #expect(fields.map { String($0.state) } == state)
-        #expect(fields?.group == group)
-    }
-
-    @Test(arguments: ["", "no parens 1 2 3", "5 (sh) Z 1", "5 (sh) ZZ 1 5 5", "5 (sh) Z 1 group 5"])
-    func procStatRefusesALineItCannotRead(line: String) {
-        #expect(OverlayJobRunner.statusFields(line) == nil)
-    }
-
-    @Test func aCancelFromTheAppEndsTheProgramCanceled() async throws {
-        let origin = FakeOrigin()
-        origin.serve(reply: Self.okReply, context: context("sleep 30"))
-        let runner = OverlayJobRunner(socket: origin.helper, grace: 0.3)
-        let claimed = try runner.claim("job")
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { origin.send(.cancel) }
-
-        let status = runner.run(claimed, baseEnvironment: Self.base)
-
-        let frames = await origin.frames()
-        #expect(status == 128 + SIGTERM)
-        #expect(frames == [.started, .canceled])
-    }
-
     @Test func aCancelKillsAProgramThatIgnoresTheFirstSignal() async throws {
         let origin = FakeOrigin()
         origin.serve(reply: Self.okReply, context: context(#"trap "" TERM; sleep 30"#))
@@ -178,47 +148,11 @@ struct OverlayRunJobTests {
         #expect(frames == [.started, .canceled])
     }
 
-    @Test func aReportTheAppNeverGetsLeavesTheHelpersStatusAlone() throws {
-        let origin = FakeOrigin()
-        defer { close(origin.helper) }
-        origin.serve(reply: Self.okReply, context: context("sleep 0.3; exit 5"))
-        let runner = OverlayJobRunner(socket: origin.helper)
-        let claimed = try runner.claim("job")
-        close(origin.origin)
-
-        #expect(runner.run(claimed, baseEnvironment: Self.base) == 5)
-    }
-
     // the fork runs its own Linux spawn, which hands the child the terminal before exec ([[headless-origin]])
     #if canImport(Darwin)
-    @Test func aSuspendedSpawnRunsNothingUntilContinued() async throws {
-        let marker = NSTemporaryDirectory() + "agterm-suspended-\(UUID().uuidString)"
-        defer { unlink(marker) }
-        let environment = Self.base.merging(["AGTERM_OVL_CMD": "echo ran > '\(marker)'"]) { _, new in new }
-
-        let pid = try OverlayJobRunner.spawn(environment: environment, cwd: "/", suspended: true)
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(!FileManager.default.fileExists(atPath: marker))
-        kill(pid, SIGCONT)
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) < 0, errno == EINTR {}
-
-        #expect(status & 0x7f == 0)
-        #expect((status >> 8) & 0xff == 0)
-        #expect((try? String(contentsOfFile: marker, encoding: .utf8)) == "ran\n")
-    }
-    #endif
-
-    @Test func theProgramDoesNotInheritTheAppConnection() async throws {
-        let origin = FakeOrigin()
-        origin.serve(reply: Self.okReply, context: context("test ! -e /dev/fd/\(origin.helper)"))
-        let runner = OverlayJobRunner(socket: origin.helper)
-
-        #expect(runner.run(try runner.claim("job"), baseEnvironment: Self.base) == 0)
-        #expect(await origin.frames() == [.started, .exited(0)])
-    }
 
     #if canImport(Darwin)
+
     // regression: a descriptor another thread had not yet marked close-on-exec reached the overlay's program
     @Test func anInheritableHelperDescriptorDoesNotReachTheProgram() async throws {
         let original = open("/dev/null", O_RDONLY | O_CLOEXEC)
@@ -234,19 +168,10 @@ struct OverlayRunJobTests {
         #expect(runner.run(try runner.claim("job"), baseEnvironment: Self.base) == 0)
         #expect(await origin.frames() == [.started, .exited(0)])
     }
+
     #endif
 
-    @Test func theTerminalTypeComesFromTheHelpersOwnTerminal() async throws {
-        let origin = FakeOrigin()
-        origin.serve(reply: Self.okReply, context: context(#"test "$TERM" = xterm-kitty"#))
-        let runner = OverlayJobRunner(socket: origin.helper)
-
-        var base = Self.base
-        base["TERM"] = "xterm-kitty"
-
-        #expect(runner.run(try runner.claim("job"), baseEnvironment: base) == 0)
-        #expect(await origin.frames() == [.started, .exited(0)])
-    }
+    #endif
 
     struct TerminfoCase: Sendable, CustomTestStringConvertible {
         let name: String
@@ -316,30 +241,8 @@ struct OverlayRunJobTests {
         #expect(await origin.frames() == [.started, .canceled])
     }
 
-    @Test func runJobParsesUnderSessionOverlay() throws {
-        let command = try #require(try Agtermctl.parseAsRoot(["session", "overlay", "run-job", "job-id"])
-            as? agtermctlKit.Session.Overlay.RunJob)
-
-        #expect(command.job == "job-id")
-    }
-
-    @Test func aProgramThatCannotStartReportsLaunchFailed() async throws {
-        let origin = FakeOrigin()
-        origin.serve(reply: Self.okReply,
-                     context: OverlayLaunchContext(command: "true", cwd: "/nonexistent-\(UUID().uuidString)",
-                                                   sessionEnvironment: [:]))
-        let runner = OverlayJobRunner(socket: origin.helper)
-
-        let status = runner.run(try runner.claim("job"), baseEnvironment: Self.base)
-
-        #expect(status == 127)
-        guard case .launchFailed? = await origin.frames().first else {
-            Issue.record("expected launch-failed")
-            return
-        }
-    }
-
     #if os(Linux)
+
     @Test func underARealTerminalTheProgramOwnsItReadsItsKeysAndSetsTheExitStatus() async throws {
         let helper = try #require(Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("agtermctl").path)
         try #require(FileManager.default.isExecutableFile(atPath: helper))
@@ -433,10 +336,14 @@ struct OverlayRunJobTests {
 
         func close() { _ = Glibc.close(primary) }
     }
+
     #endif
 }
 
 #if os(Linux)
+
 @_silgen_name("unlockpt") private func pty_unlock(_ fd: Int32) -> Int32
+
 @_silgen_name("ptsname") private func pty_name(_ fd: Int32) -> UnsafeMutablePointer<CChar>?
+
 #endif

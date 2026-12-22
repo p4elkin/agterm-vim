@@ -176,15 +176,6 @@ final class TestSSHServer: Sendable {
         }
     }
 
-    /// exitStreams ends every open stream with `status`, as a command that exits does.
-    func exitStreams(status: Int) {
-        for channel in state.withLockedValue({ $0.streams }) {
-            channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: status)).whenComplete { _ in
-                channel.close(promise: nil)
-            }
-        }
-    }
-
     /// dropConnections closes every connection, as a host restart or a lost network would.
     func dropConnections() {
         for channel in state.withLockedValue({ $0.open }) { channel.close(promise: nil) }
@@ -447,11 +438,11 @@ enum CatalogFixture {
     static let versions = CatalogVersions(server: "1", protocolVersion: 1, catalog: CatalogCodec.version)
 
     static func session(_ name: String, id: UUID = UUID(), parent: UUID? = nil, status: AgentStatus? = nil,
-                        context: String? = nil, ended: Bool = false) -> CatalogSession {
+                        context: String? = nil, ended: Bool = false, snooze: SnoozeWire? = nil) -> CatalogSession {
         CatalogSession(fields: CatalogSessionFields(
             id: id, name: name, parent: parent, cwd: "/tmp", primary: UUID(), axis: nil, shown: false,
             lifecycle: ended ? .ended : .live, context: context,
-            status: status.map { CatalogStatus(state: $0, pane: .identity(UUID())) }), panes: [])
+            status: status.map { CatalogStatus(state: $0, pane: .identity(UUID())) }, snooze: snooze), panes: [])
     }
 
     static func workspace(_ name: String, id: UUID = UUID(), _ sessions: [CatalogSession]) -> CatalogWorkspace {

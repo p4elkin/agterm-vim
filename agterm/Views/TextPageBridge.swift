@@ -6,30 +6,17 @@ import agtermCore
 /// document, takes the page's reports through one message handler, and hands the page the model's search. A log page's
 /// reading stays in `LogFollower`, which the bridge owns.
 @MainActor
-final class TextPageBridge {
+final class TextPageBridge: TextPageSteps, LogRenderer {
     static let handlerName = "agtermTextPage"
 
-    /// Reads is where a page's text comes from: a file on this Mac, or the Mac that opened a replica.
-    struct Reads {
-        let text: @MainActor () async -> Result<String, HtmlReplicaLink.ReadFailure>
-        let log: LogFollower.Reader
-
-        static func local(_ path: String) -> Reads {
-            Reads(text: {
-                await Task.detached(priority: .userInitiated) { TextProbe.load(path: path) }.value
-                    .mapError { HtmlReplicaLink.ReadFailure(message: $0.description) }
-            }, log: LogFollower.fileReader)
-        }
-    }
-
-    let follower: LogFollower?
+    private(set) var follower: LogFollower?
     var onScreen = true { didSet { follower?.onScreen = onScreen } }
 
     private let path: String
     private let line: Int?
     private let readText: @MainActor () async -> Result<String, HtmlReplicaLink.ReadFailure>
     private let pageID: UUID
-    private weak var store: AppStore?
+    private weak var sink: (any HtmlPageSink)?
     private weak var webView: WKWebView?
     private let world: WKContentWorld
     private let onFail: (String) -> Void
@@ -40,6 +27,8 @@ final class TextPageBridge {
     private var text: String?
     // bumped by every document build and by stop, so a slow build cannot replace a newer one
     private var documentLoad = 0
+    // what a log page was last given, which the next update's shift is measured against
+    private var given: (snapshot: LogTail.Snapshot?, stamp: BoundedFile.FileStamp?)
     // set from a document build until its renderer reports ready; the ready report delivers the latest search
     private var documentPending = false
     // a diff page's current change, handed to a rebuild from the same text so a theme change keeps it
@@ -54,7 +43,7 @@ final class TextPageBridge {
 
     /// init builds the bridge of a text page reading through `reads` and registers its page handler; nil for any
     /// other page.
-    init?(for overlay: HtmlOverlay, reads: Reads, webView: WKWebView, store: AppStore?, world: WKContentWorld,
+    init?(for overlay: HtmlOverlay, reads: TextPageReads, webView: WKWebView, sink: (any HtmlPageSink)?, world: WKContentWorld,
           onFail: @escaping (String) -> Void) {
         let file: String, at: Int?
         switch overlay.source {
@@ -64,12 +53,8 @@ final class TextPageBridge {
         path = file
         line = at
         readText = reads.text
-        follower = overlay.textLog.map {
-            LogFollower(path: file, log: $0, following: overlay.logState?.following ?? $0.follow, pageID: overlay.id,
-                        store: store, webView: webView, world: world, read: reads.log)
-        }
         pageID = overlay.id
-        self.store = store
+        self.sink = sink
         self.webView = webView
         self.world = world
         self.onFail = onFail
@@ -79,6 +64,10 @@ final class TextPageBridge {
         let handler = PageHandler()
         handler.bridge = self
         webView.configuration.userContentController.add(handler, contentWorld: world, name: Self.handlerName)
+        follower = overlay.textLog.map {
+            LogFollower(path: file, log: $0, following: overlay.logState?.following ?? $0.follow, pageID: overlay.id,
+                        sink: sink, renderer: self, read: reads.log)
+        }
         follower?.updateLoop()
     }
 
@@ -90,7 +79,7 @@ final class TextPageBridge {
         documentPending = true
         let load = documentLoad, path = path, readText = readText
         if let follower {
-            return follower.loadDocument(fresh: fresh, search: search, wrap: wrap) { [weak self] in
+            return follower.loadDocument(fresh: fresh) { [weak self] in
                 let search = await self?.navigation()?.search
                 guard let self, load == documentLoad else { return }
                 restoreSearch = search
@@ -103,8 +92,8 @@ final class TextPageBridge {
                 // the file may now hold other changes; the old page can still step during the read, so the change
                 // the new one opens on resets only after it
                 if let self {
-                    store?.setTextChangesReport(pageID, changes: nil)
-                    store?.setTextFilesReport(pageID, files: nil)
+                    sink?.setTextChangesReport(pageID, changes: nil)
+                    sink?.setTextFilesReport(pageID, files: nil)
                 }
                 let read = await readText()
                 guard let self, load == documentLoad else { return }
@@ -126,6 +115,34 @@ final class TextPageBridge {
                                      entered: kept?.entered ?? false, file: kept?.file, wrap: wrap, expand: expand, top: top)
             webView?.loadHTMLString(html, baseURL: nil)
         }
+    }
+
+    func loadLog() {
+        guard let follower else { return }
+        given = (follower.snapshot, follower.stamp)
+        let html = TextPage.html(text: follower.snapshot?.text ?? "", language: TextPage.language(forFile: path), line: nil,
+                                 style: MarkdownAssets.shared.textStyle,
+                                 log: TextLogState(following: follower.following, report: follower.report),
+                                 anchor: follower.following ? nil : follower.anchor, search: search, wrap: wrap)
+        webView?.loadHTMLString(html, baseURL: nil)
+    }
+
+    // highlighting is dropped past `TextPage.maxHighlightBytes`, as the first document drops it
+    func updateLog() {
+        guard let follower else { return }
+        let text = follower.snapshot?.text ?? "", report = follower.report
+        let language = text.utf8.count <= TextPage.maxHighlightBytes ? TextPage.grammar(forFile: path) : nil
+        let shift = LogFollower.shift(from: given.snapshot, stamp: given.stamp, to: follower.snapshot, stamp: follower.stamp)
+        given = (follower.snapshot, follower.stamp)
+        let arguments: [String: Any] = ["text": text, "clipped": report.clipped, "waiting": report.waiting,
+                                        "unreadable": report.unreadable, "language": language ?? NSNull(),
+                                        "shift": ["dropped": shift.dropped, "cut": shift.cut, "replaced": shift.replaced]]
+        webView?.callAsyncJavaScript("agtermTextUpdate(text, clipped, waiting, unreadable, language, shift)", arguments: arguments,
+                                     in: nil, in: world)
+    }
+
+    func setLogFollowing(_ following: Bool) {
+        webView?.callAsyncJavaScript("agtermTextSetFollowing(following)", arguments: ["following": following], in: nil, in: world)
     }
 
     /// navigation reads the page's scroll top with whether a picked change is still the step's origin there, the
@@ -177,8 +194,8 @@ final class TextPageBridge {
                                                            arguments: arguments, in: nil, contentWorld: world)
         guard let body = value as? [String: Any], let matches = (body["matches"] as? NSNumber)?.intValue,
               let current = (body["current"] as? NSNumber)?.intValue else { return .failure(.notLoaded) }
-        store?.setTextSearchReport(pageID, revision: revision, query: query, matches: matches, current: current)
-        if matches > 0, follower?.following == true { store?.setTextLogFollowing(pageID, following: false) }
+        sink?.setTextSearchReport(pageID, revision: revision, query: query, matches: matches, current: current)
+        if matches > 0, follower?.following == true { sink?.setTextLogFollowing(pageID, following: false) }
         return .success((matches, current))
     }
 
@@ -202,9 +219,12 @@ final class TextPageBridge {
                                                            in: nil, contentWorld: world)
         guard let body = value as? [String: Any] else { return .failure(.notLoaded) }
         guard let files = Self.files(body) else { return .failure(.noFile(target)) }
-        store?.setTextFilesReport(pageID, files: files)
+        sink?.setTextFilesReport(pageID, files: files)
         return .success(files)
     }
+
+    // the web page's Find is part of its own bar and stays on screen
+    func hideSearch() {}
 
     /// stop ends the follower and drops every build in flight.
     func stop() {
@@ -230,13 +250,13 @@ final class TextPageBridge {
         guard let revision = (body["revision"] as? NSNumber)?.intValue, let query = body["query"] as? String,
               let matches = (body["matches"] as? NSNumber)?.intValue, let current = (body["current"] as? NSNumber)?.intValue
         else { return }
-        store?.setTextSearchReport(pageID, revision: revision, query: query, matches: matches, current: current)
+        sink?.setTextSearchReport(pageID, revision: revision, query: query, matches: matches, current: current)
     }
 
     private func changesReport(_ body: [String: Any]) {
         guard let changes = Self.changes(body) else { return }
         change = changes.current
-        store?.setTextChangesReport(pageID, changes: changes)
+        sink?.setTextChangesReport(pageID, changes: changes)
     }
 
     private static func changes(_ body: [String: Any]) -> TextChanges? {
@@ -248,7 +268,7 @@ final class TextPageBridge {
     // the page being replaced can still report its scroll; a page with no files never reports to clear it
     private func filesReport(_ body: [String: Any]) {
         guard !documentPending, let files = Self.files(body) else { return }
-        store?.setTextFilesReport(pageID, files: files)
+        sink?.setTextFilesReport(pageID, files: files)
     }
 
     private static func files(_ body: [String: Any]) -> TextFiles? {
@@ -258,7 +278,7 @@ final class TextPageBridge {
     }
 
     private func typed(_ query: String) {
-        guard let revision = store?.setTextSearch(pageID, query: query) else { return }
+        guard let revision = sink?.setTextSearch(pageID, query: query) else { return }
         typedRevisions.insert(revision)
     }
 
@@ -274,12 +294,12 @@ final class TextPageBridge {
     // crossing the toggle still reaches the page
     private func wrapped(_ value: Bool) {
         wrap = value
-        store?.setTextWrap(pageID, wrapped: value)
+        sink?.setTextWrap(pageID, wrapped: value)
     }
 
     // the page shows the model's expand only after a rebuild, which apply starts when the model changes
     private func expanded(_ value: Bool) {
-        store?.setTextExpand(pageID, expanded: value)
+        sink?.setTextExpand(pageID, expanded: value)
     }
 
     private func pushWrap() {

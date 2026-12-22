@@ -35,18 +35,23 @@ public protocol ControlActions {
     /// Folds or unfolds a parent's companions in the sidebar tree.
     func setSessionExpansion(_ target: String?, window: String?, expanded: Bool) -> ControlResponse
     func selectSession(_ target: String?, window: String?) -> ControlResponse
+    /// selectSession with `reveal: false` leaves the folded owners of the session folded and the sidebar unscrolled.
+    func selectSession(_ target: String?, window: String?, reveal: Bool) -> ControlResponse
     func goSession(window: String?, direction: SessionNavigation) -> ControlResponse
     func closeSession(_ target: String?, window: String?) -> ControlResponse
     func closeSessions(_ targets: [String], window: String?) -> ControlResponse
     /// The `session.close --undoable` forms; their defaults refuse an undoable request.
     func closeSession(_ target: String?, window: String?, undoable: Bool) -> ControlResponse
     func closeSessions(_ targets: [String], window: String?, undoable: Bool) -> ControlResponse
+    /// Resolve one local owner and compare its exact companion set before a hard close.
+    /// Refuse without changes if the owner is ambiguous or the close would finalize a companion pending undo.
+    func closeSessionChecked(_ target: UUID, window: UUID, expectCompanions: Set<UUID>) -> Result<CheckedSessionClose, CheckedSessionClose.Refusal>
     /// terminateSessions ends sessions where they run: a row attached from another host on its origin, any other
     /// row as `session.close` does. The default refuses, so a host never detaches what was asked to end.
     func terminateSessions(_ targets: [String], window: String?, undoable: Bool) -> ControlResponse
     /// undoClose undoes the pending close an undoable close answered as `undoID`; the default refuses.
     func undoClose(_ undoID: String) -> ControlResponse
-    func renameSession(_ target: String?, window: String?, name: String) -> ControlResponse
+    func renameSession(_ target: String?, window: String?, name: String) async -> ControlResponse
     func revealSession(_ target: String?, window: String?) -> ControlResponse
     func createWorkspace(window: String?, name: String?, collapsed: Bool) -> ControlResponse
     /// createWorkspace with a creation tint; the default keeps tintless hosts working and refuses a tint.
@@ -78,6 +83,11 @@ public protocol ControlActions {
     func setSessionParked(_ target: String?, window: String?, mode: ControlToggleMode) -> ControlResponse
     /// Puts the target remote row to sleep or wakes it now (`session.sleep` / `session.wake`); a row already so answers ok.
     func setSessionAsleep(_ target: String?, window: String?, asleep: Bool) -> ControlResponse
+    /// snoozeSession snoozes the target until `until`, replacing its time, or with `until` nil changes a snoozed
+    /// target's mode to `wake`; a new snooze without `wake` takes the host's default mode.
+    func snoozeSession(_ target: String?, window: String?, until: Date?, wake: SnoozeWakeMode?) -> ControlResponse
+    /// unsnoozeSession clears the target's snooze, and its parent's when that hides it.
+    func unsnoozeSession(_ target: String?, window: String?) -> ControlResponse
     /// moveFlaggedSession moves the flagged target just before or after the flagged `anchor` in its window's
     /// saved flagged order.
     func moveFlaggedSession(_ target: String?, window: String?, anchor: String,
@@ -162,6 +172,8 @@ public protocol ControlActions {
     /// runCustomCommand starts the one custom command named `name` against the addressed session. Ok
     /// means the process started, not that it finished or succeeded.
     func runCustomCommand(name: String, target: String?, window: String?) -> ControlResponse
+    /// runCustomCommand with `paneID` runs in that pane instead of the focused one.
+    func runCustomCommand(name: String, target: String?, window: String?, paneID: String?) -> ControlResponse
     /// `hooks.reload` / `hooks.list`, app-global like the keymap pair.
     func reloadHooks() -> ControlResponse
     func listHooks() -> ControlResponse
@@ -182,6 +194,8 @@ public protocol ControlActions {
     func appIdentity() -> ControlResponse
     /// `update.check` asks the app's updater to check now; a host with no updater refuses.
     func checkForUpdates() async -> ControlResponse
+    /// `remote.list` answers `remotes.conf` with this Mac's entry marked, once the pending self check settles.
+    func listRemotes() async -> ControlResponse
     func reloadGhosttyConfig() -> ControlResponse
     func sendNotification(_ target: String?, window: String?, title: String?, body: String) -> ControlResponse
     func setTheme(args: ControlArgs?) -> ControlResponse
@@ -193,8 +207,15 @@ public protocol ControlActions {
     /// a phantom member is what broke the focus read-back.
     func setSidebarParked(window: String?, mode: ControlParkedVisibilityMode,
                           scope: ControlParkedScope) -> ControlResponse
+    /// setSidebarViewMode with `window` sets that window's mode; the frontmost one's when nil.
+    func setSidebarViewMode(_ mode: ControlSidebarViewMode, window: String?) -> ControlResponse
+    /// setSidebarProjection stores `sessions`, session targets, as the window's projection `name` without showing it.
+    func setSidebarProjection(_ name: String, sessions: [String], window: String?) -> ControlResponse
+    func showSidebarProjection(_ name: String, window: String?) -> ControlResponse
+    func deleteSidebarProjection(_ name: String, window: String?) -> ControlResponse
     func setFlaggedViewLayout(_ mode: ControlFlaggedLayoutMode) -> ControlResponse
     func setSidebarDensity(_ mode: ControlSidebarDensityMode) -> ControlResponse
+    func setSidebarWorkspaceWeight(_ weight: SidebarWorkspaceWeight) -> ControlResponse
     func expandSidebar(window: String?) -> ControlResponse
     func collapseSidebar(window: String?) -> ControlResponse
     /// Turn normal mode on/off for the frontmost window. The host owns the entry gate (the mode cannot arm
@@ -212,6 +233,10 @@ public protocol ControlActions {
     /// a restart — the host writes it through `SettingsModel` and fans it into `OverlayRedirectController`.
     func setOverlayRedirectToggle(_ mode: ControlToggleMode) -> ControlResponse
     func setSidebarWidth(_ points: Double, window: String?) -> ControlResponse
+    func openSidebarPanel(_ options: ControlSidebarPanelOpenOptions, window: String?) -> ControlResponse
+    func closeSidebarPanel(window: String?) -> ControlResponse
+    func reloadSidebarPanel(window: String?) -> ControlResponse
+    func setSidebarPanelCollapsed(_ collapsed: Bool, window: String?) -> ControlResponse
     func setQuickTerminal(mode: String?) -> ControlResponse
     func typeQuick(text: String) async -> ControlResponse
     func readQuickText(all: Bool, lines: Int?) async -> ControlResponse
@@ -222,21 +247,24 @@ public protocol ControlActions {
     /// `paneID` resolves before `pane` as `session.type`'s does.
     func pasteSessionText(_ target: String?, window: String?, pane: StatusPane?, paneID: String?,
                           text: String) async -> ControlResponse
+    /// insertText types `text` into the focused field of the page or ask `target` names in `window`, only while
+    /// the user is looking at it.
+    func insertText(window: String, target: InsertTarget, text: String) async -> ControlResponse
     func selectAllSession(_ target: String?, window: String?) -> ControlResponse
     func searchSession(_ target: String?, window: String?,
                        text: String?, to: String?) async -> ControlResponse
     func showRebasedView(_ target: String?, window: String?, view: RebasedView) -> ControlResponse
     func toggleRebasedOverlay(_ target: String?, window: String?) -> ControlResponse
-    /// searchSessionOverlay sets, steps or closes the search on the text page in the addressed slot; a step answers
-    /// `N of M` for the match it reached.
+    /// searchSessionOverlay sets, steps or closes the search on the text or markdown page in the addressed slot;
+    /// a step answers `N of M` for the match it reached.
     func searchSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?,
                               request: TextSearchRequest) async -> ControlResponse
     /// stepSessionOverlayChanges moves the diff page in the addressed slot to its next or previous change and answers
     /// `N of M`.
     func stepSessionOverlayChanges(_ target: String?, window: String?, pane: OverlayPane?,
                                    forward: Bool) async -> ControlResponse
-    /// goSessionOverlayFiles moves the diff page in the addressed slot to a file, named by its number from 1 or its
-    /// path as the page shows it, and answers `N of M: path`.
+    /// goSessionOverlayFiles moves the diff page in the addressed slot to a file, or a markdown page to a heading, named
+    /// by its number from 1 or its path or text as the page shows it, and answers `N of M: path`.
     func goSessionOverlayFiles(_ target: String?, window: String?, pane: OverlayPane?, to: String) async -> ControlResponse
     func openSessionOverlay(_ target: String?, window: String?,
                             options: ControlSessionOverlayOpenOptions) -> ControlResponse
@@ -289,14 +317,15 @@ public protocol ControlActions {
     /// buffer is its drawn screen, so this reads what is rendered, not what the program would print.
     func readSessionOverlayText(_ target: String?, window: String?,
                                 options: ControlSessionOverlayTextOptions) -> ControlResponse
-    /// Post a message panel over the session, occupying the same overlay slot a program overlay uses. The
-    /// dispatcher validated the text, color, percent, and position; the host measures the terminal font,
-    /// renders the message to a file, and drives the store.
+    /// readSessionOverlayPage returns the document the HTML overlay in the addressed slot shows: its address, title and
+    /// HTML, or with `visibleText` its rendered text.
+    func readSessionOverlayPage(_ target: String?, window: String?, pane: OverlayPane?,
+                                visibleText: Bool) async -> ControlResponse
+    /// The host measures the validated message and reserves the shared overlay slot for the native panel.
     func openHud(_ target: String?, window: String?, spec: HudSpec) -> ControlResponse
     func openHud(_ target: String?, window: String?, spec: HudSpec,
                  placement: ControlHudPlacement) -> ControlResponse
-    /// Replace a live panel's text in place — same surface, no respawn. `spec.backgroundColor` cannot change
-    /// here, the surface having read it once at creation.
+    /// Update the panel in place, preserving the background and font size chosen at open.
     func updateHud(_ target: String?, window: String?, spec: HudSpec) -> ControlResponse
     func updateHud(_ target: String?, window: String?, spec: HudSpec,
                    placement: ControlHudPlacement) -> ControlResponse
@@ -332,7 +361,7 @@ public protocol ControlActions {
     /// openAsk lets the host resolve a validated dialog's window and session or pane anchor.
     func openAsk(_ ask: PendingAsk, target: String?, window: String?,
                  placement: ControlAskPlacement, follow: Bool) -> ControlResponse
-    /// openAgentAsk holds an agent's own question for the phone list while nobody views its pane, and opens nothing
+    /// openAgentAsk holds an agent's own question for the phone list while nobody is at a Mac, and opens nothing
     /// otherwise.
     func openAgentAsk(_ ask: PendingAsk, target: String?, window: String?,
                       placement: ControlAskPlacement, token: String?) -> ControlResponse
@@ -389,8 +418,14 @@ public protocol ControlActions {
     func reattachSession(_ target: String, window: String?) -> ControlResponse
     func detachWorkspace(_ target: String?, window: String?) -> ControlResponse
     func reattachWorkspace(_ target: String, window: String?) -> ControlResponse
+    /// reconnectSession launches an attached row's stream to its origin now, the way out of an agent-refusal
+    /// pause; a stream with a link is left alone, and a row with no running stream is refused.
+    func reconnectSession(_ target: String?, window: String?) -> ControlResponse
     /// dismissRemoteUnknown drops window `window`'s marks for actions with an unknown outcome.
     func dismissRemoteUnknown(window: String?) -> ControlResponse
+    /// reconnectRemoteWindow lifts window `window`'s pause on new logins and connects its stream, rows and panes that
+    /// wait for one now; a window that is not remote is refused.
+    func reconnectRemoteWindow(window: String?) -> ControlResponse
     /// heldQuestions is the book of agent questions this host holds for the phone list; nil holds none.
     var heldQuestions: HeldQuestions? { get }
 

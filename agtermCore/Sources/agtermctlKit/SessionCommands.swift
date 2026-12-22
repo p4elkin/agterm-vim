@@ -22,10 +22,10 @@ struct Session: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Session commands.",
         subcommands: [New.self, Duplicate.self, Close.self, Undo.self, Detach.self, Reattach.self, Select.self, Go.self, Rename.self, Reveal.self, Move.self, TypeText.self,
-                      Split.self, Swap.self, Lead.self, Scratch.self, Focus.self, Resize.self, Copy.self, Paste.self,
+                      Split.self, Swap.self, Lead.self, Reconnect.self, Scratch.self, Focus.self, Resize.self, Copy.self, Paste.self,
                       SelectAll.self,
-                      Text.self, Status.self, Restore.self, Restart.self, FlagCommand.self, Park.self, Sleep.self, Wake.self, Context.self,
-                      Info.self, ProgressCommand.self, Tint.self, Seen.self, Search.self, Mark.self, BookmarkCommand.self, Background.self,
+                      Text.self, Status.self, Restore.self, Restart.self, FlagCommand.self, Park.self, Snooze.self, Unsnooze.self, Sleep.self, Wake.self,
+                      Context.self, Info.self, ProgressCommand.self, Tint.self, Seen.self, Search.self, Mark.self, BookmarkCommand.self, Background.self,
                       Overlay.self, Hud.self, RebasedCommand.self, Wait.self, Collapse.self, Expand.self, Convert.self]
     )
 
@@ -61,49 +61,26 @@ struct Session: ParsableCommand {
         }
     }
 
-    struct Close: RequestCommand {
-        static let configuration = CommandConfiguration(abstract: "Close a session.")
-        @OptionGroup var target: BatchTargetOptions
-        @Flag(name: .long, help: "Give a single close ⌘W's undo grace, so undo inside it brings the running shell back; closes at once when Settings turns undo off.")
-        var undoable = false
-        @Flag(name: .long, help: "End a session attached from another host on that host, not only here; any other session closes as without it.")
-        var terminate = false
-        @OptionGroup var options: ClientOptions
-        @OptionGroup var operation: OperationOptions
-
-        func makeRequest() throws -> ControlRequest {
-            let args = ControlArgs(targets: target.batchTargets, undoable: undoable ? true : nil)
-            return operation.stamp(ControlRequest(cmd: terminate ? .sessionTerminate : .sessionClose,
-                                                  target: target.targets.first ?? "active",
-                                                  args: options.withWindow(args == ControlArgs() ? nil : args)))
-        }
-
-        func run() throws {
-            guard terminate else { return try defaultRun() }
-            let send = companionSend(SocketClient(path: options.socketPath()).send, json: options.json,
-                                     tooOld: "the running app is too old for terminate")
-            let reply = try send(try makeRequest())
-            SocketClient.printResponse(reply, json: options.json)
-            if !reply.response.ok { throw ExitCode.failure }
-        }
-    }
-
     struct Select: RequestCommand {
         static let configuration = CommandConfiguration(abstract: "Select a session.")
+        @Flag(name: .long, help: "Leave the folded workspace and parent holding it folded and the sidebar unscrolled.")
+        var noReveal = false
         @OptionGroup var target: TargetOptions
         @OptionGroup var options: ClientOptions
 
         func makeRequest() throws -> ControlRequest {
-            ControlRequest(cmd: .sessionSelect, target: target.target, args: options.withWindow())
+            ControlRequest(cmd: .sessionSelect, target: target.target,
+                           args: options.withWindow(noReveal ? ControlArgs(noReveal: true) : nil))
         }
     }
 
     struct Go: RequestCommand {
         static let configuration = CommandConfiguration(commandName: "go",
-            abstract: "Navigate sessions: next|prev|first|last|next-attention|prev-attention|N.")
+            abstract: "Navigate sessions: next|prev|first|last|next-attention|prev-attention|back|forward|N.")
         @Option(name: .long, help: """
             Direction: next, prev, first, last, next-attention, prev-attention (attention = blocked/completed, \
-            plus active when enabled in Settings), or a 1-based position N in the sidebar order.
+            plus active when enabled in Settings), back, forward (the window's visit history), or a 1-based \
+            position N in the sidebar order.
             """) var to: String
         @OptionGroup var options: ClientOptions
 
@@ -682,7 +659,8 @@ extension Session {
             subcommands: [Open.self, Close.self, Hide.self, Show.self, Toggle.self, Follow.self, Search.self, Changes.self, Files.self, Wrap.self, Expand.self,
                           Resize.self,
                           Reload.self, Navigate.self,
-                          Result.self, Submit.self, Draft.self, Send.self, Push.self, Pull.self, Copy.self, Text.self, RunJob.self, PageServe.self, PageAttach.self]
+                          Result.self, Submit.self, Draft.self, Send.self, Push.self, Pull.self, Copy.self, Text.self, Page.self,
+                          RunJob.self, PageServe.self, PageAttach.self]
         )
 
         static let widthHelp: ArgumentHelp = "Panel content width in points, in place of --size-percent's width (at most 80% of the session)."
@@ -774,6 +752,7 @@ extension Session {
             var chromeless = false
             @Flag(name: .long, help: Open.persistentHelp) var persistent = false
             @Flag(name: .long, help: Open.browseHelp) var browse = false
+            @Option(name: .long, help: Open.escHelp) var esc: String?
             @Option(name: .long, help: """
                 Working directory (default: the session's current directory). With --html, grants read access \
                 inside this directory; relative links resolve beside FILE. Without --cwd, the page has no file access.
@@ -787,13 +766,13 @@ extension Session {
             var respawn = false
             @Flag(name: .long, help: Open.blockHelp) var block = false
             @Flag(name: .long, help: """
-                Open the --html/--url page as a page companion under the target session: a sidebar row of its own, \
+                Open the --html/--url/--markdown page as a page companion under the target session, \
                 full size, that closes with its page. Refuses --pane, --size-percent, --width and --height.
                 """)
             var companion = false
             @Flag(name: .long, help: """
-                Open the --html/--url page as a top-level page session placed after the target session's group: a sidebar \
-                row of its own that can hold companions. Refuses --pane, --size-percent, --width and --height.
+                Open the --html/--url/--markdown page as a top-level page session placed after the target session's group, which can \
+                hold companions. Refuses --pane, --size-percent, --width and --height.
                 """)
             var page = false
             @Flag(name: .long, help: """
@@ -859,7 +838,7 @@ extension Session {
                 if operation.opID != nil, rowFlag == nil { throw ValidationError("--op-id requires --companion or --page") }
                 if rebased || diff != nil || workingTree || file != nil || project != nil || onClose != nil { return try validateRebased() }
                 if companion, page { throw ValidationError("--page cannot be combined with --companion") }
-                if let rowFlag, html == nil && url == nil { throw ValidationError("\(rowFlag) requires --html or --url") }
+                if let rowFlag, html == nil && url == nil && markdown == nil { throw ValidationError("\(rowFlag) requires --html, --url or --markdown") }
                 if let rowFlag, pane != nil || sizePercent != nil || width != nil || height != nil {
                     throw ValidationError("\(rowFlag) is full size: it takes no --pane, --size-percent, --width or --height")
                 }
@@ -884,6 +863,7 @@ extension Session {
                 }
                 if persistent, url == nil { throw ValidationError("--persistent requires --url") }
                 if browse, url == nil { throw ValidationError("--browse requires --url") }
+                try validateEsc()
                 if url != nil, cwd != nil { throw ValidationError("--cwd cannot be combined with --url") }
                 if let backgroundColor, !WatermarkConfig.isValidColorHex(backgroundColor) {
                     throw ValidationError("background-color must be a #rrggbb hex value")
@@ -914,7 +894,7 @@ extension Session {
                                                                      navigation: navigation ? true : nil, url: url,
                                                                      javascript: javascript ? true : nil, acceptFiles: acceptFiles ? true : nil,
                                                                      chromeless: chromeless ? true : nil, persistent: persistent ? true : nil,
-                                                                     browse: browse ? true : nil, image: image.map(Overlay.absolutePath),
+                                                                     browse: browse ? true : nil, esc: esc, image: image.map(Overlay.absolutePath),
                                                                      markdownFile: markdown.map(Overlay.absolutePath),
                                                                      textFile: text.map(Overlay.absolutePath),
                                                                      pdf: pdf.map(Overlay.absolutePath), line: line,
@@ -1057,12 +1037,18 @@ extension Session.Overlay.Open {
         let pageOnlyFlags = "--companion, --page, --block, --wait, --navigation, --js, --accept-files, --chromeless, --persistent, "
             + "--browse or --cwd"
         if image != nil, pageOnly { throw ValidationError("--image takes no \(pageOnlyFlags)") }
-        if markdown != nil, [rowFlag != nil, block, wait, javascript, acceptFiles, chromeless, persistent, browse, cwd != nil].contains(true) {
-            throw ValidationError("--markdown takes no --companion, --page, --block, --wait, --js, --accept-files, --chromeless, "
-                                  + "--persistent, --browse or --cwd")
+        if markdown != nil, [block, wait, javascript, acceptFiles, chromeless, persistent, browse, cwd != nil].contains(true) {
+            throw ValidationError("--markdown takes no --block, --wait, --js, --accept-files, --chromeless, --persistent, --browse or --cwd")
         }
         if text != nil, pageOnly { throw ValidationError("--text takes no \(pageOnlyFlags)") }
         if pdf != nil, pageOnly { throw ValidationError("--pdf takes no \(pageOnlyFlags)") }
+    }
+
+    fileprivate func validateEsc() throws {
+        guard let esc else { return }
+        if url == nil { throw ValidationError("--esc requires --url") }
+        if let rowFlag { throw ValidationError("\(rowFlag) takes no --esc: its page is the session") }
+        if PageEscape(rawValue: esc) == nil { throw ValidationError("--esc must be close or hide") }
     }
 }
 

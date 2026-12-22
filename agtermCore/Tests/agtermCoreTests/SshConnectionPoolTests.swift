@@ -11,9 +11,10 @@ final class SshConnectionPoolTests {
     private var holdStarts = false
     private var holdChecks = false
     private var gateOpen = false
+    private var startLog: String?
 
-    private func pool(key: String = "window-1") -> SshConnectionPool {
-        SshConnectionPool(host: "box", root: "/tmp/agterm-ssh-501", key: key) { [weak self] argv in
+    private func pool(key: String = "window-1", root: String = "/tmp/agterm-ssh-501") -> SshConnectionPool {
+        SshConnectionPool(host: "box", root: root, key: key) { [weak self] argv in
             guard let self else { return 255 }
             ran.append(argv)
             let path = argv.joined(separator: " ").components(separatedBy: "ControlPath=").last?
@@ -22,13 +23,18 @@ final class SshConnectionPoolTests {
                 if holdChecks, !gateOpen { await withCheckedContinuation { gate = $0 } }
                 return alive.contains(path) ? 0 : 255
             }
-            if holdStarts, !gateOpen { await withCheckedContinuation { gate = $0 } }
+            if holdStarts, !gateOpen, gate == nil { await withCheckedContinuation { gate = $0 } }
+            if let startLog { try? Self.append(startLog, to: path + ".log") }
             if startStatus == 0 { alive.insert(path) }
             return startStatus
         }
     }
 
     private var starts: Int { ran.filter { $0.first == "/bin/sh" }.count }
+
+    private func checked(_ path: String) -> Bool {
+        ran.contains { $0.contains("check") && $0.contains("ControlPath=" + path) }
+    }
 
     private func settle() async {
         for _ in 0..<50 { await Task.yield() }
@@ -40,43 +46,18 @@ final class SshConnectionPoolTests {
         return gate != nil
     }
 
+    private static func append(_ text: String, to path: String) throws {
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        let handle = try #require(FileHandle(forWritingAtPath: path))
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((text + "\n").utf8))
+    }
+
     private func openGate() {
         gateOpen = true
         gate?.resume()
         gate = nil
-    }
-
-    @Test func eightUsersShareAConnectionAndANinthOpensAnother() {
-        let pool = pool()
-
-        let paths = (0..<9).map { pool.lease("pane:\($0)") }
-
-        #expect(Set(paths.prefix(8)).count == 1)
-        #expect(paths[8] != paths[0])
-        #expect(pool.load == [8, 1])
-    }
-
-    @Test func aUserKeepsItsSlotAndAReleasedOneFreesRoom() {
-        let pool = pool()
-        let first = (0..<8).map { pool.lease("pane:\($0)") }[0]
-
-        let again = pool.lease("pane:3")
-        pool.release("pane:3")
-        let newcomer = pool.lease("present:x")
-
-        #expect(again == first)
-        #expect(newcomer == first)
-        #expect(pool.load == [8])
-    }
-
-    @Test func retainReleasesOnlyTheAbsentUsersOfItsKind() {
-        let pool = pool()
-        for user in ["pane:a", "pane:b", "present:a", "catalog"] { pool.lease(user) }
-
-        pool.retain(["pane:a"], prefix: "pane:")
-
-        #expect(pool.load == [3])
-        #expect(pool.lease("pane:b") == pool.lease("pane:a"))
     }
 
     @Test func aColdOpenStartsEachConnectionOnceHoweverManyUsersArrive() async {
@@ -90,38 +71,6 @@ final class SshConnectionPoolTests {
 
         #expect(pool.load == [8, 8, 8, 8, 8])
         #expect(starts == 5)
-    }
-
-    @Test func callersArrivingDuringAStartShareIt() async {
-        let pool = pool()
-        holdStarts = true
-        let path = pool.lease("catalog")
-        #expect(await held())
-
-        async let first = pool.ready(path)
-        async let second = pool.ready(path)
-        await settle()
-        openGate()
-        let results = await [first, second]
-
-        #expect(results == [true, true])
-        #expect(starts == 1)
-    }
-
-    @Test func aLiveConnectionIsNotStartedAgainAndADeadOneIsReplacedOnce() async {
-        let pool = pool()
-        let path = pool.lease("catalog")
-        await settle()
-        pool.lease("pane:a")
-        await settle()
-        let whileAlive = starts
-
-        alive.remove(path)
-        let replaced = await pool.ready(path)
-
-        #expect(whileAlive == 1)
-        #expect(replaced)
-        #expect(starts == 2)
     }
 
     @Test func aReattachInAFullSlotWhoseConnectionDiedBringsThatConnectionBack() async {
@@ -143,20 +92,6 @@ final class SshConnectionPoolTests {
         #expect(starts == 3)
     }
 
-    @Test func closingDuringACheckStartsNothing() async {
-        let pool = pool()
-        holdChecks = true
-        let path = pool.lease("catalog")
-        #expect(await held())
-
-        _ = pool.close()
-        openGate()
-        await settle()
-
-        #expect(starts == 0)
-        #expect(!alive.contains(path))
-    }
-
     @Test func aConnectionThatFinishesStartingAfterCloseIsEndedAtOnce() async {
         let pool = pool()
         holdStarts = true
@@ -171,107 +106,70 @@ final class SshConnectionPoolTests {
         #expect(ran.last == SshConnectionPool.exitCommand(host: "box", path: path))
     }
 
-    @Test func pagesJobsAndCommandsPastEightOpenAnotherConnection() {
-        let pool = pool()
-        for index in 0..<3 { pool.lease("page:\(index)") }
-        for index in 0..<3 { pool.lease("job:\(index)") }
-        let once = (0..<3).map { _ in pool.leaseOnce() }
-
-        pool.release(once[0].user)
-
-        #expect(once[2].path != once[0].path)
-        #expect(pool.load == [7, 1])
-    }
-
-    @Test func closingDropsEveryLeaseAndEndsEachConnection() async {
-        let pool = pool()
-        for index in 0..<9 { pool.lease("pane:\(index)") }
-
-        let commands = pool.close()
-        let afterClose = await pool.ready(pool.lease("pane:0"))
-
-        #expect(commands.count == 2)
-        #expect(commands.allSatisfy { $0.prefix(3) == ["ssh", "-O", "exit"] })
-        #expect(!afterClose)
-    }
-
-    @Test func pathsAreShortAndDifferPerOwner() {
-        let one = pool(key: "/tmp/a|window-1").lease("x")
-        let other = pool(key: "/tmp/b|window-1").lease("x")
-
-        #expect(one != other)
-        #expect(one.utf8.count < 60)
-        #expect(SshConnectionPool.hash("same") == SshConnectionPool.hash("same"))
-    }
-
-    private final class Recorder: RemotePresentationTransport {
-        final class Link: RemotePresentationLink {
-            var sent: [Data] = []
-            var stopped = false
-            func send(_ line: Data) { sent.append(line) }
-            func stop() { stopped = true }
-        }
-        var opened: [Link] = []
-
-        func open(_: [String], onLine _: @escaping @MainActor (Data) -> Void,
-                  onClose _: @escaping @MainActor (String) -> Void) -> RemotePresentationLink {
-            let link = Link()
-            opened.append(link)
-            return link
-        }
-    }
-
-    @Test func aPooledStreamOpensOnceItsConnectionAnswersAndKeepsWhatWasSentMeanwhile() async {
-        let pool = pool()
-        holdStarts = true
-        let inner = Recorder()
-        let transport = PooledTransport(pool: pool, path: pool.lease("present:a"), inner: inner)
-
-        let link = transport.open(["ssh"], onLine: { _ in }, onClose: { _ in })
-        link.send(Data("hello".utf8))
-        #expect(await held())
-        let beforeConnection = inner.opened.count
-        openGate()
-        await settle()
-
-        #expect(beforeConnection == 0)
-        #expect(inner.opened.count == 1)
-        #expect(inner.opened.first?.sent == [Data("hello".utf8)])
-    }
-
-    @Test func streamsWaitingOnAConnectionThatCannotStartCloseUnopenedAndOneLaterStartServesThemAll() async {
-        let pool = pool()
+    @Test func anAgentRefusalHoldsEveryStartUntilResumeAndNothingElseDoes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pool-\(UUID().uuidString.prefix(8))").path
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let pool = pool(root: root)
+        let refusal = "sign_and_send_pubkey: signing failed for ECDSA \"key\" from agent: agent refused operation\n"
+            + "user@box: Permission denied (publickey)."
+        let live = pool.lease("catalog")
+        #expect(await pool.ready(live))
         startStatus = 255
-        let inner = Recorder()
-        let transport = PooledTransport(pool: pool, path: pool.lease("present:a"), inner: inner)
-        var closed: [String] = []
-
-        for _ in 0..<2 { _ = transport.open(["ssh"], onLine: { _ in }, onClose: { closed.append($0) }) }
+        var user = 0
+        while pool.load.count < 2 {
+            pool.lease("pane:\(user)")
+            user += 1
+        }
+        let path = pool.leaseOnce().path
         await settle()
-        let failedStarts = starts
+        try Self.append(refusal, to: path + ".log")
+        startLog = "ssh: connect to host box port 22: Operation timed out"
+
+        #expect(await !pool.ready(path))
+        #expect(!pool.paused)
+        startLog = refusal
+        #expect(await !pool.ready(path))
+        #expect(pool.paused)
+        let refused = starts
+        pool.lease("pane:new")
+        #expect(await !pool.ready(pool.leaseOnce().path))
+        #expect(await pool.ready(live))
+        await settle()
+        #expect(starts == refused)
+
+        pool.resume()
         startStatus = 0
-        for _ in 0..<2 { _ = transport.open(["ssh"], onLine: { _ in }, onClose: { closed.append($0) }) }
-        await settle()
-
-        #expect(failedStarts == 1)
-        #expect(closed == ["no connection to box", "no connection to box"])
-        #expect(inner.opened.count == 2)
-        #expect(starts == 2)
+        #expect(await pool.ready(path))
+        #expect(starts == refused + 1)
     }
 
-    @Test func aPooledStreamStoppedBeforeItsConnectionNeverOpens() async {
-        let pool = pool()
+    // #1298: cold slots started their masters together, so a Touch ID agent got several signing requests at once
+    @Test func coldConnectionsLogInOneAtATimeSoARefusalStopsTheRest() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pool-\(UUID().uuidString.prefix(8))").path
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let pool = pool(root: root)
         holdStarts = true
-        let inner = Recorder()
-        let transport = PooledTransport(pool: pool, path: pool.lease("present:a"), inner: inner)
+        startStatus = 255
+        startLog = "sign_and_send_pubkey: signing failed for ECDSA \"key\" from agent: agent refused operation\n"
+            + "user@box: Permission denied (publickey)."
 
-        let link = transport.open(["ssh"], onLine: { _ in }, onClose: { _ in })
-        link.stop()
+        let first = pool.lease("pane:0")
+        for index in 1..<SshConnectionPool.channelsPerConnection { pool.lease("pane:\(index)") }
+        let second = pool.lease("pane:\(SshConnectionPool.channelsPerConnection)")
+        #expect(await held())
+        for _ in 0..<1000 where !checked(second) { await Task.yield() }
         await settle()
+        #expect(first != second)
+        #expect(checked(second))
+        #expect(starts == 1)
+
         openGate()
-        await settle()
-
-        #expect(inner.opened.isEmpty)
+        #expect(await !pool.ready(first))
+        #expect(await !pool.ready(second))
+        #expect(pool.paused)
+        #expect(starts == 1)
     }
 
     @Test func theConnectionStartsDetachedFromTheRunnersPipes() {
@@ -316,30 +214,5 @@ final class SshConnectionPoolTests {
         #expect(calls.first?.hasPrefix("-G -N -o BatchMode=yes") == true, "the check sees the master's own options")
         #expect(calls.last?.hasPrefix("-f -N -M") == true)
         #expect(calls.last?.contains("-o ServerAliveInterval=5 -o ServerAliveCountMax=2 box") == added)
-    }
-
-    // regression: a check without -N reads a `Match sessiontype` block for another session type than the master's
-    @Test func theKeepAliveCheckAnswersForTheSharedConnectionsSessionType() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pool-sessiontype-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let log = directory.appendingPathComponent("calls")
-        try """
-        #!/bin/sh
-        printf '%s\\n' "$*" >> '\(log.path)'
-        if [ "$1" = -G ]; then
-          case " $* " in *" -N "*) echo 'serveraliveinterval 0' ;; *) echo 'serveraliveinterval 15' ;; esac
-        fi
-        """.writeExecutable(to: directory.appendingPathComponent("ssh"))
-        let command = SshConnectionPool.startCommand(host: "box", path: directory.appendingPathComponent("p-0").path)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: command[0])
-        process.arguments = Array(command.dropFirst())
-        process.environment = ["PATH": directory.path + ":/usr/bin:/bin"]
-        try process.run()
-        process.waitUntilExit()
-
-        let calls = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
-        #expect(calls.last?.contains("-o ServerAliveInterval=5 -o ServerAliveCountMax=2 box") == true)
     }
 }

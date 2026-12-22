@@ -19,8 +19,8 @@ public enum OverlayResultError {
 /// shared, so these rejections need the live session and fire in `ControlServer`, not the dispatcher.
 /// `session.overlay.close` is deliberately absent: closing a HUD is a courtesy the shared teardown gives.
 public enum OverlayHudError {
-    /// A HUD runs the app's painter, not the caller's program, so there is no status to report — and
-    /// `overlayActive` alone would otherwise answer the misleading "overlay still running".
+    /// noResult answers a result read on a HUD, which shows the app's own message and has no status to report;
+    /// `overlayActive` alone would answer the misleading "overlay still running".
     public static let noResult = "no overlay result: the slot holds a hud"
     /// A HUD is always floating (`AppStore.openHud`): it must never cover the session it is a message about.
     /// A percent is accepted but bounded by `HudLayout.clampSizePercent(_:for:)`.
@@ -31,8 +31,6 @@ public enum OverlayHudError {
     /// would hand a caller back the text it wrote rather than a program's output, and the slot being
     /// occupied is not enough to tell the two apart.
     public static let noRead = "no overlay to read: the slot holds a hud"
-    /// The body file the helper reads could not be written, so the panel would paint nothing or stale text.
-    public static let writeFailed = "could not write the hud message"
 }
 
 /// BrowserClearError holds the reasons the saved browser store cannot be cleared or opened right now.
@@ -67,6 +65,8 @@ public enum OverlayHtmlError {
     public static let persistentRequiresURL = "session.overlay.open: --persistent requires --url"
     public static let persistentUnavailable = "persistent browser storage is not available"
     public static let browseRequiresURL = "session.overlay.open: --browse requires --url"
+    public static let escRequiresURL = "session.overlay.open: --esc requires --url"
+    public static let escValue = "session.overlay.open: --esc must be close or hide"
     public static let oneSource = "session.overlay.open takes one of a command, --html, --url, --image, --markdown, --text or --pdf"
     /// imageOptions: a picture page runs no script, navigates nowhere and reads only its own file.
     public static let imageOptions =
@@ -95,8 +95,8 @@ public enum OverlayHtmlError {
     public static let tailRange = "session.overlay.open: --tail must be 1...\(TextPage.maxTail)"
     public static let searchRequest = "session.overlay.search needs text, --next, --prev or --close"
     public static let searchTextWithStep = "session.overlay.search: text cannot be combined with --next, --prev or --close"
-    public static let companionNeedsPage = "a page companion needs --html or --url"
-    public static let pageSessionNeedsPage = "a page session needs --html or --url"
+    public static let companionNeedsPage = "a page companion needs --html, --url or --markdown"
+    public static let pageSessionNeedsPage = "a page session needs --html, --url or --markdown"
     public static let serverLoopbackRow = "a page on agterm-server's loopback cannot be a page session: no Mac would reach it"
     /// presenter: a page is shown on this Mac, so it is refused while another Mac presents the session.
     public static let presenter = "a viewer presents this session: an html overlay would open where nobody sees it"
@@ -139,6 +139,17 @@ public enum OverlayHtmlError {
     /// noResult and noRead: a page runs no program, so there is no exit status and no terminal text.
     public static let noResult = "no overlay result: the slot holds an html page"
     public static let noRead = "no overlay to read: the slot holds an html page"
+    /// pageElsewhere: a page is read only where it renders; relaying it would hand its signed-in content to another host.
+    public static let pageElsewhere = "page content can only be read on the device showing it"
+    public static let pageKind = "session.overlay.page reads only --html and --url pages"
+    public static let pageNotLoaded = "page not loaded"
+    public static func pageFailed(_ error: String?) -> String { "page failed to load" + (error.map { ": \($0)" } ?? "") }
+    public static let pageNoAnswer = "the page did not answer"
+    public static let pageUnreadable = "the page could not be read"
+    /// pageTooLarge: refused rather than cut, since a truncated document reads as a whole one.
+    public static func pageTooLarge(_ bytes: Int, text: Bool) -> String {
+        "page is \(bytes) bytes, over the \(ControlPageDocument.maxBytes)-byte limit" + (text ? "" : "; try --text")
+    }
     public static let submitValue = "session.overlay.submit requires a value"
     public static let draftValue = "session.overlay.draft requires a value"
     public static let sendValue = "session.overlay.send requires a value"
@@ -196,6 +207,16 @@ public enum OverlayPointError {
 /// broken notification path (issue #286). Shared so wording and matchers cannot drift.
 public enum ControlNotify {
     public static let bannersOffNote = "badge updated, but \"Show notification banners\" is off, so no banner was posted"
+    public static let snoozedNote = "badge updated, but the session is snoozed here, so nothing was delivered on this host"
+}
+
+/// RenameError is why a rename of an attached session was refused, by the viewer or by its origin.
+public enum RenameError {
+    public static let notPresenter = "another Mac presents this session"
+    public static let notConnected = "the origin of this session is not connected"
+    public static let unconfirmed = "the origin did not confirm the rename"
+    public static let closing = "the session is closing on its origin"
+    public static let tooLong = "a session name sent to its origin is limited to \(PresentationRename.maxNameScalars) Unicode code points"
 }
 
 /// OverlayRespawnError holds the refusals of `session.overlay.open --respawn` without a program (fork only).

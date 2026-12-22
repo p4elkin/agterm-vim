@@ -78,7 +78,7 @@ final class ControlServer {
     var hudAutoHide: [UUID: HudAutoHide] = [:]
     /// Live info-line expiry timers, one per session; `ControlServer+SessionInfo` owns the logic.
     var infoAutoHide: [UUID: InfoAutoHide] = [:]
-    /// hudGeometryPending holds the sessions whose HUD body rewrite is queued for this main-actor turn.
+    /// hudGeometryPending holds the sessions whose HUD layout update is queued for this main-actor turn.
     var hudGeometryPending: Set<UUID> = []
     /// The clock HUD expiry deadlines are stamped from.
     var hudClock: () -> Date = Date.init
@@ -91,6 +91,8 @@ final class ControlServer {
     var heldQuestionSweep: Task<Void, Never>?
     /// phonePaired says whether this user has paired a phone, the only viewer an agent question is held for.
     var phonePaired: () -> Bool = { AuthorizedPhones.anyPaired(file: HostIdentity.current().defaultKeysFile) }
+    /// macActivity reads this Mac's display, lock and input state for `macInUse`.
+    var macActivity: () -> MacActivity = { ControlServer.readMacActivity() }
     lazy var phonePush = makePhonePush()
     var presentationStreams: [PresentationStream] = []
     lazy var mailRelay = PresentationMailRelay { [unowned self] in
@@ -123,9 +125,10 @@ final class ControlServer {
     /// restartFollows is each pane's restart still waiting for its new shell; a later restart's confirmed kill
     /// replaces it.
     var restartFollows: [UUID: RestartFollow] = [:]
-    /// restartWaits bounds a restart's waits for its new shell: before the reply, and before its viewers are told,
-    /// counted from the launch.
-    var restartWaits = (shell: Duration.seconds(10), follow: Duration.seconds(60), poll: Duration.milliseconds(100))
+    /// restartWaits bounds a restart's waits: `attach` for the old pane's shell and attach before the kill, `shell` and
+    /// `follow` for its new shell before the reply and before its viewers are told, counted from the launch.
+    var restartWaits = (attach: Duration.seconds(10), shell: Duration.seconds(10), follow: Duration.seconds(60),
+                        poll: Duration.milliseconds(100))
     /// restartLeader reads the named daemon's shell pid from the kernel; nil only without a zmx client.
     var restartLeader: (@Sendable (String) -> pid_t?)?
     /// restartArgv reads a restart's new shell pid's argv, which is zmx's creator argv until the command runs.
@@ -343,6 +346,13 @@ final class ControlServer {
         // synchronous nil queue is what makes `mode on; window list` report the mode it just set.
         NotificationCenter.default.addObserver(forName: .agtermNormalModeChanged, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshWindowCache() }
+        }
+        // a config reload, theme flip or the Phones colors switch changes what a phone draws with; each posts this
+        NotificationCenter.default.addObserver(forName: .agtermAppearanceChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.presentationHub.publishAppearance(self.phoneAppearance)
+            }
         }
         // refresh before a catalog-changing GUI action returns
         NotificationCenter.default.addObserver(forName: .agtermWindowCatalogChanged, object: nil, queue: nil) { [weak self] _ in
@@ -713,11 +723,12 @@ final class ControlServer {
     /// `session.restart` waits on process exits for seconds, while the shell it starts calls this socket.
     nonisolated static func waitsOnNetwork(_ cmd: Command) -> Bool {
         // companion creation may ssh to a remote parent's origin, which can be this Mac's own socket;
-        // update.check waits on the feed, and session.paste may copy files to an origin; a pane command on an
+        // update.check waits on the feed, session.paste may copy files to an origin, session.rename may wait on
+        // an origin's answer, and remote.list on a self check that runs ssh -G; a pane command on an
         // asleep row waits on its attach or reads the origin, and only the command is known here, not whether its row sleeps
-        [.zmxTree, .zmxAttach, .zmxAttachGroup, .zmxNew, .sessionRestart, .sessionCompanionNew, .sessionCompanionDuplicate,
-         .sessionCompanionPage, .sessionRemoteNew, .rebasedMirrorList, .rebasedMirrorPrune, .windowRemoteOpen, .updateCheck,
-         .sessionText, .sessionPaste]
+        [.zmxTree, .zmxAttach, .zmxAttachGroup, .zmxNew, .sessionRestart, .sessionRename, .sessionCompanionNew,
+         .sessionCompanionDuplicate, .sessionCompanionPage, .sessionRemoteNew, .rebasedMirrorList, .rebasedMirrorPrune,
+         .windowRemoteOpen, .updateCheck, .sessionText, .sessionPaste, .remoteList]
             .contains(cmd) || PtyWake.commands.contains(cmd)
     }
 
@@ -826,7 +837,7 @@ final class ControlServer {
             return response
         }
         switch request.cmd {
-        case .tree, .eventsRead, .sessionNew, .sessionDuplicate, .sessionSelect, .sessionGo, .sessionClose, .sessionTerminate, .sessionUndo,
+        case .tree, .eventsRead, .sessionNew, .sessionDuplicate, .sessionSelect, .sessionGo, .sessionClose, .sessionCloseChecked, .sessionTerminate, .sessionUndo,
                 .sessionRename, .sessionReveal, .sessionMove,
                 .workspaceNew, .workspaceSelect, .workspaceGo, .workspaceRename, .workspaceDelete, .workspaceMove,
                 .workspaceFocus,
@@ -836,36 +847,39 @@ final class ControlServer {
                 .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionRestart, .sessionScratch, .sessionFocus,
                 .sessionResize, .surfaceZoom,
                 .surfaceCursor,
-                .sessionStatus, .sessionFlag, .sessionPark, .sessionSleep, .sessionWake, .sessionContext, .sessionInfo, .sessionProgress,
+                .sessionStatus, .sessionFlag, .sessionSnooze, .sessionUnsnooze, .sessionPark, .sessionSleep, .sessionWake,
+                .sessionContext, .sessionInfo, .sessionProgress,
                 .sessionTint, .workspaceTint, .sessionSeen,
                 .sessionRestore, .sessionMark, .sessionRebasedShow, .sessionRebasedToggle,
                 .sessionBookmarkAdd, .sessionBookmarkList, .sessionBookmarkGo, .sessionBookmarkRemove, .notify,
-                .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun, .hooksReload, .hooksList,
+                .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun, .keymapRunPane, .hooksReload, .hooksList,
                 .browserClear, .browserLinks,
                 .configReload, .themeSet, .themeList,
-                .sidebar, .sidebarMode, .sidebarFlaggedLayout, .sidebarParked, .sidebarDensity, .sidebarExpand,
-                .sidebarCollapse, .sidebarWidth, .normalMode, .sessionPairing, .overlayRedirectToggle, .sessionType,
+                .sidebar, .sidebarMode, .sidebarFlaggedLayout, .sidebarParked, .sidebarDensity, .sidebarWorkspaceWeight,
+                .sidebarExpand, .sidebarCollapse, .sidebarWidth, .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload,
+                .sidebarPanelCollapse, .sidebarPanelExpand, .sidebarProjectionSet, .sidebarProjectionShow,
+                .sidebarProjectionDelete, .normalMode, .sessionPairing, .overlayRedirectToggle, .sessionType,
                 .sessionCopy,
                 .sessionPaste, .sessionPasteText, .sessionSelectAll,
                 .sessionSearch, .sessionOverlayOpen, .sessionOverlayClose, .sessionOverlayResize,
                 .sessionOverlayReload, .sessionOverlayNavigate,
                 .sessionOverlayResult, .sessionOverlaySubmit, .sessionOverlayDraft, .sessionOverlaySend, .sessionOverlayPush,
-                .sessionOverlayPull, .sessionOverlayCopy, .sessionOverlayText,
+                .sessionOverlayPull, .sessionOverlayCopy, .sessionOverlayText, .sessionOverlayPage,
                 .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle, .sessionOverlayFollow, .sessionOverlaySearch,
                 .sessionOverlayChanges, .sessionOverlayFiles, .sessionOverlayWrap, .sessionOverlayExpand,
                 .sessionBackground, .sessionText, .quick, .quickType, .quickText,
                 .windowNew, .windowList, .windowSelect, .windowGo,
                 .windowClose, .windowRename, .windowDelete, .windowResize, .windowMove, .windowZoom,
-                .windowFullscreen, .windowMinimize, .windowRemoteOpen, .windowRemoteDismiss,
-                .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach,
+                .windowFullscreen, .windowMinimize, .windowRemoteOpen, .windowRemoteDismiss, .windowRemoteReconnect,
+                .sessionDetach, .sessionReattach, .sessionReconnect, .workspaceDetach, .workspaceReattach,
                 .restoreClear, .restoreCapture, .restoreMode, .zmxList, .zmxPrune, .zmxKill, .zmxKillPane, .zmxReset, .zmxNew,
                 .zmxTree, .zmxAttach, .zmxAttachGroup, .zmxPresent, .zmxScreen, .catalogSubscribe, .catalogOp,
-                .sessionOverlayJobRun, .sessionOverlayPageServe, .dashboard, .version, .updateCheck, .rebasedMirrorList,
+                .sessionOverlayJobRun, .sessionOverlayPageServe, .dashboard, .version, .updateCheck, .remoteList, .rebasedMirrorList,
                 .rebasedMirrorPrune,
-                .recentList, .recentOpen, .recentClear, .sessionRemoteNew, .questionAnswer, .questionPresence:
+                .recentList, .recentOpen, .recentClear, .sessionRemoteNew, .questionAnswer, .questionPresence, .insert:
             return ControlResponse(ok: false, error: "control dispatcher did not handle \(request.cmd.rawValue)")
         case .debugAppearance:
-            return setDebugAppearance(args: request.args)
+            return debugAppearance()
         case .pickOpen, .pickResult, .pickCancel:
             preconditionFailure("pick command returned nil from ControlDispatcher")
         case .askOpen, .askAgent, .askResult, .askCancel:
@@ -877,33 +891,13 @@ final class ControlServer {
         }
     }
 
-    /// UI-TEST-ONLY seam: forces the app-level appearance so an XCUITest can simulate a macOS light/dark flip
-    /// deterministically (XCUITest has no API for it). `NSApp.appearance` moves `effectiveAppearance`, and
-    /// this arm ALSO posts `.agtermSystemAppearanceChanged` so the REAL flip path (scheme sync → debounced
-    /// zoom-preserving reload) runs end to end without waiting on KVO, which production relies on for a
-    /// genuine system flip. Refused outside an XCUITest launch, and EXEMPT from the four-point keep-in-sync
-    /// as test scaffolding — no `agtermctl` subcommand, absent from the catalog/skill. A set echoes the
-    /// effective side in `result.text`; the BARE form reads `SettingsModel.lastAppliedIsDark`, which a test
-    /// polls to prove the flip drove the reload — a suppressed flip leaves it on the old side.
-    private func setDebugAppearance(args: ControlArgs?) -> ControlResponse {
+    /// UI-TEST-ONLY seam: reads the appearance side the last config feed applied, refused outside an XCUITest
+    /// launch and EXEMPT from the four-point keep-in-sync.
+    private func debugAppearance() -> ControlResponse {
         guard ContentView.isUITestLaunch else {
             return ControlResponse(ok: false, error: "debug.appearance is a UI-test-only seam")
         }
-        guard args?.name != nil else {
-            return ControlResponse(ok: true, result: ControlResult(
-                text: settingsModel.lastAppliedIsDark ? "dark" : "light"))
-        }
-        guard let side = trimmed(args?.name), side == "light" || side == "dark" else {
-            return ControlResponse(ok: false, error: "debug.appearance requires light|dark")
-        }
-        // take the validated `side`, never re-read `currentIsDark()` — `effectiveAppearance` may not have
-        // settled right after the set (the production `SystemAppearanceObserver`'s never-re-read rule).
-        let isDark = side == "dark"
-        NSApp.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        // drive the flip pipeline directly (a duplicate KVO post, if any, is same-side-suppressed).
-        NotificationCenter.default.post(name: .agtermSystemAppearanceChanged, object: nil,
-                                        userInfo: ["isDark": isDark])
-        return ControlResponse(ok: true, result: ControlResult(text: isDark ? "dark" : "light"))
+        return ControlResponse(ok: true, result: ControlResult(text: settingsModel.lastAppliedIsDark ? "dark" : "light"))
     }
 
     /// Project a window's workspace tree into the wire `ControlTree`, marking the active session and the
@@ -988,7 +982,8 @@ final class ControlServer {
             htmlZoom: HtmlOverlayRegistry.shared.zoom,
             linkOpenMode: settingsModel.settings.effectiveLinkOpenMode,
             rebased: RebasedStatusProvider.readback,
-            sidebarDensity: GhosttyApp.shared.sidebarDensity
+            sidebarDensity: GhosttyApp.shared.sidebarDensity,
+            sidebarWorkspaceWeight: GhosttyApp.shared.sidebarWorkspaceWeight
         )
         tree.remote = windowID.flatMap(library.remoteNode(for:))
         tree.catalogViewers = windowID.flatMap(originViewers)
@@ -1007,7 +1002,7 @@ final class ControlServer {
         guard let session = store.addSession(toWorkspace: workspaceID, cwd: cwd,
                                              command: options.command, name: options.name,
                                              wait: options.wait ?? false, at: index, select: !options.noSelect,
-                                             tint: tint) else {
+                                             tint: tint, recordsHistory: false) else {
             return ControlResponse(ok: false, error: "could not create session")
         }
         if !options.noSelect, store === library.activeStore { actions.focusActiveSession() }

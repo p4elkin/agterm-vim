@@ -19,19 +19,27 @@ extension AppStore {
         }
         let overlay = Self.seeded(HtmlOverlay(source: source, navigation: page.navigation, javascript: page.javascript,
                                               acceptFiles: page.acceptFiles == true, chromeless: page.chromeless, persistent: page.persistent, browse: page.browse,
-                                              replicaOf: origin, textLog: page.textLog, markdownLinks: page.markdownLinks),
-                                  page.textSeed)
+                                              esc: page.esc.flatMap(PageEscape.init), replicaOf: origin, textLog: page.textLog, markdownLinks: page.markdownLinks),
+                                  page.textSeed, markdown: Self.searchesMarkdown)
         if let failure = openHtmlOverlay(id, pane: pane, overlay: overlay, sizePercent: page.sizePercent, points: page.points,
                                          backgroundColor: page.backgroundColor) {
             return failure.message(pane: pane)
         }
-        if page.follow { selectSession(id) }
+        if page.follow { followSession(id) }
         return nil
     }
 
-    // a page offered again opens with the following, query, wrap and expand it had; a step is never replayed
-    static func seeded(_ overlay: HtmlOverlay, _ seed: PresentationTextState?) -> HtmlOverlay {
-        guard let seed, overlay.source.kind == .text else { return overlay }
+    // a page offered again opens with the following, query, wrap and expand it had; a step is never replayed. A markdown
+    // page takes its query only where `markdown` says this viewer searches it.
+    public static func seeded(_ overlay: HtmlOverlay, _ seed: PresentationTextState?, markdown: Bool = false) -> HtmlOverlay {
+        guard let seed else { return overlay }
+        if markdown, overlay.source.kind == .markdown {
+            var page = overlay
+            page.searchRevision = seed.revision
+            page.textSearch = seed.query.flatMap { $0.isEmpty ? nil : TextSearch(query: $0) }
+            return page
+        }
+        guard overlay.source.kind == .text else { return overlay }
         var page = overlay
         if let following = seed.following, page.logState != nil { page.logState?.following = following }
         page.searchRevision = seed.revision
@@ -41,7 +49,7 @@ extension AppStore {
         return page
     }
 
-    static func replicaSource(_ source: PresentationPageSource) -> HtmlSource? {
+    public static func replicaSource(_ source: PresentationPageSource) -> HtmlSource? {
         switch source {
         case .file(let path, _): return .replica(path: path, content: .html)
         case .url(let text): return HtmlSource.webURL(text).map(HtmlSource.url)
@@ -59,13 +67,14 @@ extension AppStore {
     /// addReplicaPageCompanion shows another Mac's page companion as a companion of `parentID`, a row attached from
     /// that Mac; the page stays the other Mac's, so closing the row here ends nothing there.
     public func addReplicaPageCompanion(to parentID: UUID, page: PresentationPage, select: Bool,
-                                        remoteSessionID: String? = nil) -> Result<Session, ReplicaPageRefusal> {
+                                        remoteSessionID: String? = nil,
+                                        recordsHistory: Bool = false) -> Result<Session, ReplicaPageRefusal> {
         guard let parent = session(withID: parentID), parent.parentID == nil, let host = parent.remoteHost,
               let workspace = workspace(forSession: parentID)?.id else { return .failure(.init("the parent row here is gone")) }
         guard let overlay = Self.replicaOverlay(page) else { return .failure(.init("the page cannot be shown here")) }
         guard let row = addSession(toWorkspace: workspace, cwd: FileManager.default.homeDirectoryForCurrentUser.path,
                                    select: select, remoteHost: host, remoteSessionID: remoteSessionID,
-                                   parentID: parentID, content: .page) else {
+                                   parentID: parentID, content: .page, recordsHistory: recordsHistory) else {
             return .failure(.init("the parent row here is gone"))
         }
         return showReplicaPage(overlay, backgroundColor: page.backgroundColor, in: row)
@@ -74,11 +83,12 @@ extension AppStore {
     /// addReplicaPageRoot shows another Mac's top-level page session as a top-level row of `workspaceID`; like a
     /// replica page companion it stays the other Mac's page.
     public func addReplicaPageRoot(toWorkspace workspaceID: UUID, host: String, name: String?, page: PresentationPage,
-                                   select: Bool, remoteSessionID: String? = nil) -> Result<Session, ReplicaPageRefusal> {
+                                   select: Bool, remoteSessionID: String? = nil,
+                                   recordsHistory: Bool = false) -> Result<Session, ReplicaPageRefusal> {
         guard let overlay = Self.replicaOverlay(page) else { return .failure(.init("the page cannot be shown here")) }
         guard let row = addSession(toWorkspace: workspaceID, cwd: FileManager.default.homeDirectoryForCurrentUser.path,
                                    name: name, select: select, remoteHost: host, remoteSessionID: remoteSessionID,
-                                   content: .page) else {
+                                   content: .page, recordsHistory: recordsHistory) else {
             return .failure(.init("the workspace here is gone"))
         }
         return showReplicaPage(overlay, backgroundColor: page.backgroundColor, in: row)
@@ -143,7 +153,7 @@ extension AppStore {
         guard let origin = UUID(uuidString: page.page), let source = replicaSource(page.source) else { return nil }
         return HtmlOverlay(source: source, navigation: page.navigation, javascript: page.javascript,
                            acceptFiles: page.acceptFiles == true, chromeless: page.chromeless, persistent: page.persistent,
-                           browse: page.browse, replicaOf: origin)
+                           browse: page.browse, replicaOf: origin, markdownLinks: page.markdownLinks)
     }
 
     private func showReplicaPage(_ overlay: HtmlOverlay, backgroundColor: String?,
@@ -191,17 +201,23 @@ extension AppStore {
 
     /// replicaPageState is what the page `localID` shows now, as the origin reads it back, nil once it is gone.
     public func replicaPageState(_ localID: UUID, appliedSeq: Int) -> PresentationPageState? {
-        guard let slot = htmlOverlaySlot(localID), let page = slot.pane.map({ slot.session.paneOverlay($0)?.html })
-                ?? slot.session.htmlOverlay, let origin = page.replicaOf else { return nil }
+        guard let slot = htmlOverlaySlot(localID), let page = htmlOverlay(withID: localID), let origin = page.replicaOf else { return nil }
         return PresentationPageState(page: origin.uuidString, title: page.current?.title, address: page.current?.page,
                                      load: page.loadState, error: page.loadError,
                                      canGoBack: page.current?.canGoBack ?? false,
                                      canGoForward: page.current?.canGoForward ?? false,
                                      hidden: slot.session.overlayHidden(slot.pane),
-                                     appliedSeq: appliedSeq, text: Self.textState(page))
+                                     appliedSeq: appliedSeq, text: Self.textState(page, markdown: Self.searchesMarkdown))
     }
 
-    static func textState(_ page: HtmlOverlay) -> PresentationTextState? {
+    /// textState is what a page's viewer reports of its text state; a markdown page has one only where `markdown` says
+    /// this viewer searches it and lists its headings.
+    public static func textState(_ page: HtmlOverlay, markdown: Bool = false) -> PresentationTextState? {
+        if markdown, page.source.kind == .markdown {
+            return PresentationTextState(following: nil, log: nil, query: page.textSearch?.query, revision: page.searchRevision,
+                                         matches: page.textSearch?.matches, current: page.textSearch?.current, wrap: false,
+                                         changes: nil, files: page.textFiles, expand: nil)
+        }
         guard page.source.kind == .text else { return nil }
         return PresentationTextState(following: page.logState?.following, log: page.logState?.report,
                                      query: page.textSearch?.query, revision: page.searchRevision,

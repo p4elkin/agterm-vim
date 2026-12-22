@@ -36,6 +36,11 @@ session drag are out of scope.
   (`WindowSource`); nil is this Mac's own tree. One is raised by host plus origin window, never opened twice.
   A remote window is never seeded and saves no rows: its store loads empty with its saved
   `RemoteWindowViewState` and is filled from the catalog (`WindowLibrary+Remote`, `control-api.md`).
+- A window's sidebar panel (`AppStore.sidebarPanel`) is the window's own page, saved in its snapshot or, for a remote
+  window, in its view state, and reopened at load. `loadRemoteStore` applies it before the catalog; until
+  `catalogMirrored` a save rewrites only that field, leaving an unreadable state file alone, and `applyWindow` never
+  touches it. `closeWindow` and `removeWindow` call `releaseSidebarPanel`, which stops the page and keeps the field,
+  because the save before teardown already wrote it; `removeWindow` deletes the saved files with the window.
 - Host-free `WindowLibrary` owns ordered `WindowInfo` values, live stores, and `frontmostWindowID`.
   Use `WindowInfo`, not `Window`, to avoid framework name collisions. `WindowsIndex` has its own version,
   independent of `Snapshot.version`; `WindowEntry` stores ID, name, and open state.
@@ -192,9 +197,13 @@ session drag are out of scope.
 - `WindowControlArea` handles titlebar dragging and double-click because SwiftUI titlebar views do not
   receive native handling. Keep `mouseDownCanMoveWindow = false` and the hit-testable background shape;
   the flag alone does not exclude the header from the window server's title-bar drag region (#856).
+  Since macOS 27.2 WindowServer can refuse `performDrag` (`no client initiated window drag trait gesture` in its log,
+  FB25207761); 12 of 16 real drags were refused on 27.3, and a retry in the same press never helped.
+  The view then moves the window itself, unless `NSWindow.willMoveNotification` shows AppKit took the drag.
+  A drag moved this way has no edge tiling or Spaces. Check changes here with a real mouse, not synthetic events.
+  Keep its `acceptsFirstMouse`: without it an inactive window can need a click before it can be dragged.
   Double-click reads live `AppleActionOnDoubleClick`: Zoom/Fill zooms, Minimize miniaturizes,
   Do Nothing does nothing, and an absent key defaults to Zoom.
-  `AGTERM_UITEST_DOUBLECLICK_ACTION` overrides via environment because launch arguments hit FB11763863.
   Decorative titlebar regions disable hit testing; buttons remain above them.
 - `window.fullscreen` uses `toggleFullScreen`, a distinct native Space. GUI surfaces are the palette,
   `BuiltinAction.toggleFullscreen` with Ctrl-Command-F through the key monitor, AppKit's own injected
@@ -210,9 +219,8 @@ session drag are out of scope.
 - `toggle_fullscreen` therefore has no menu item to carry its equivalent, and is matched in
   `CustomCommandRunner`'s key monitor instead — the one built-in that does not ride a SwiftUI shortcut.
   A half-typed leader sequence still wins. The menu affordance and Globe+F are AppKit's item.
-- `testViewMenuHasSingleFullScreenItem` asserts the item COUNT and matches on TITLE. Matching by
-  identifier silently fails to find the injected item, which is why the assertion it replaced passed for
-  months while the duplicate was on screen. Never trust the AX tree alone here: it reflects the menu model,
+- A check for the duplicate counts items and matches on TITLE: matching by identifier silently fails to find
+  the injected item. Never trust the AX tree alone here: it reflects the menu model,
   which a removal can change without changing the pixels. Verify a menu fix by opening the menu and looking.
 - `window.minimize` accepts `on`, `off`, or `toggle` through `ControlToggleMode`, defaulting to toggle.
   Deterministic modes support park-all-but-one. GUI Command-M, yellow button, and titlebar preference use
@@ -225,7 +233,7 @@ session drag are out of scope.
   remains loaded, so `activeWindowID` cannot correct it. Background scripts receive no AppKit key-window
   handoff; if all windows are minimized, retain the pointer. Minimized state is live-only.
 - CLI window subcommands normally take ID first. A bare `window minimize on` would parse `on` as the ID;
-  recover mode words by targeting `active`, as pinned by `windowMinimizeBareModeTargetsActive`. Do not copy
+  recover mode words by targeting `active`. Do not copy
   the mode-first `surface zoom --target` convention.
 - `window.new --minimized` reuses the existing command argument and `window.list.minimized`. Wait one poll
   tick after registration before parking because `WindowAccessor` presents again on the next main turn.
@@ -300,8 +308,10 @@ session drag are out of scope.
   owns the contract.
 - Live-session reap follows the requested restore mode. A requested-live launch preserves claimed daemons
   when eligibility falls back to fresh shells; a deliberate Fresh shells or Re-run commands launch reaps
-  every detached app daemon in the state directory. Semantic deletion kills the named daemon, while app and
-  reopenable-window close only end attach clients. Keep reap, semantic kill, and leader refresh synchronous:
+  every detached app daemon in the state directory. A launch whose settings cannot be read or decoded, or
+  name an unknown mode, skips the reap (`RestoreLaunchDecision.modeKnown`).
+  Semantic deletion kills the named daemon, while app and reopenable-window close only end attach clients.
+  Keep reap, semantic kill, and leader refresh synchronous:
   launch ordering, termination finalization, and same-call tree foreground depend on their completion.
 - Live fallback capture and replay are paired across two boundaries. Clean-exit capture reads each zmx-backed
   pane from the kernel under the exit deadline, never from `zmx list`. A restored factory consumes the pending argv only
@@ -331,7 +341,7 @@ session drag are out of scope.
 
 - Commands are `window.new`, `window.list`, `window.select`, `window.go`, `window.close`, `window.rename`,
   `window.delete`, `window.resize`, `window.move`, `window.zoom`, `window.fullscreen`, and
-  `window.minimize`. Keep their protocol cases, dispatch/actions, CLI mappings, and tests synchronized
+  `window.minimize`. Keep their protocol cases, dispatch/actions, and CLI mappings synchronized
   per the repository-wide control contract.
 - `window.list` returns ID/name/open/active plus open-store auto-follow/sidebar state and live
   geometry/fullscreen/zoom/minimize, and true-only `normalMode` on the window holding the mode.

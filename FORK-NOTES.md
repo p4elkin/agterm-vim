@@ -78,7 +78,7 @@ is the `.claude/rules` file that owns the design.
   On the origin, `agtermctl zmx attach <host> <id> --beside <row>` asks the Mac presenting that row to
   attach the session right after it, which is how a p4linux offload gets its Mac row.
   The origin owns a remote row's name: a rename on either side reaches the other over the stream
-  (`name`, `rename`), and a rename made while disconnected is sent when the stream returns.
+  through upstream's `name`, `rename` and `rename.result` frames.
   Remote rows are saved in `RemoteRowBook` (`remote-rows.json`) and come back at launch, with the name the
   row last showed; upstream's window snapshot keeps only the attached rows the book cannot record (pages),
   so no row comes back twice; a supervisor

@@ -92,6 +92,9 @@ final class AppActions {
     /// palette. Wired in the scene `.task`.
     var palette: PaletteController?
 
+    // the switcher leaves first responder in place while cycling
+    weak var sessionSwitcher: SessionSwitcher?
+
     /// Both theme slots captured when the picker opened, restored on Esc/cancel. Snapshotting the WHOLE pair
     /// keeps the revert flip-safe across a mid-preview macOS appearance switch, whichever slot the preview
     /// wrote. `themePreviewActive` gates preview/commit/cancel so the hooks are inert outside the picker.
@@ -205,16 +208,16 @@ final class AppActions {
     /// NOT `uiActionsEnabled` gated: an external OS command, like a socket command, must land through a modal
     /// zoom/dashboard. Returns true once the folder is settled, created or refused by a remote window; false keeps
     /// it queued, so the delegate's drain retries until a store resolves.
-    func openSession(atDirectory directory: String) -> Bool {
+    func openSession(atDirectory directory: String, recordsHistory: Bool = true) -> Bool {
         if store?.remoteActions != nil {
             NotificationManager.shared.notifyCommandFailure(name: "Open Directory", detail: "a remote window shows only its server's sessions")
             return true
         }
         guard let store, let workspaceID = store.currentWorkspaceID,
-              let session = store.addSession(toWorkspace: workspaceID, cwd: directory)
+              let session = store.addSession(toWorkspace: workspaceID, cwd: directory, recordsHistory: recordsHistory)
         else { return false }
         store.noteUserActivity()
-        store.selectSession(session.id)
+        store.selectSession(session.id, recordsHistory: recordsHistory)
         focusActiveSession()
         return true
     }
@@ -324,9 +327,10 @@ final class AppActions {
     /// The whole close-session keystroke as File ▸ Close Session performs it: dismiss the frontmost cover or
     /// close the active session, and when there was neither — a zero-session window — close `window` instead.
     /// Shared with the key monitor so a `close_session` alternative cannot be the one binding that dies in a
-    /// window with nothing left to close.
+    /// window with nothing left to close. A window that holds sessions but no selection, as a snooze leaves it,
+    /// stays open.
     func closeActiveSessionOrWindow(_ window: NSWindow?) {
-        if !closeActiveSession() { window?.performClose(nil) }
+        if !closeActiveSession(), store?.workspaces.contains(where: { !$0.sessions.isEmpty }) != true { window?.performClose(nil) }
     }
 
     /// dismissPendingModal resolves the window's control dialog on user dismissal;
@@ -597,12 +601,11 @@ final class AppActions {
         toggleFlag(id)
     }
 
-    /// Flip the sidebar between the workspace tree and the flagged working-set view. Shared by the
-    /// bottom-bar toggle, the View menu, the palette and `sidebar.mode`; `ContentView` animates the switch.
+    /// toggleFlaggedView flips the sidebar between the workspace tree and the flagged view, and leaves a projection for
+    /// the tree; the footer, View menu, palette and keymap share it.
     func toggleFlaggedView() {
         guard uiActionsEnabled else { return }
-        guard let store else { return }
-        store.setSidebarMode(store.sidebarMode == .flagged ? .tree : .flagged)
+        store?.applySidebarViewMode(.toggle)
     }
 
     /// Unflag every session across all workspaces, confirming first when at least one is flagged (a bulk
@@ -895,7 +898,7 @@ final class AppActions {
     /// Toggle the frontmost window's dashboard, the ⌘⇧G / Navigate ▸ Dashboard MRU grid, equivalent to
     /// `agtermctl dashboard --mru --auto-size`. Inert while terminal zoom or a pending picker is up, but NOT
     /// while the dashboard itself is open, so the grid stays its own escape hatch. Open → close and refocus;
-    /// closed → open over the window's most-recently-used sessions, auto-sized; no-op with none.
+    /// closed → open over the window's most-recently-used sessions in scope, auto-sized; no-op with none.
     func toggleDashboard() {
         guard !terminalZoomActive, !pickActive(for: library.activeWindowID) else { return }
         guard let dashboard = frontmostDashboard else { return }
@@ -944,7 +947,7 @@ final class AppActions {
     /// terminal, as on the sidebar.
     static func htmlPageOwnsKeys(responder: NSResponder?, session: Session?) -> Bool {
         let view = responder as? NSView
-        if let view, sequence(first: view, next: \.superview).contains(where: { $0 is HtmlOverlayWebView }) {
+        if let view, sequence(first: view, next: \.superview).contains(where: { $0 is OverlayPageView }) {
             return true
         }
         if view is GhosttySurfaceView { return false }

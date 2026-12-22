@@ -257,6 +257,20 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   reproduces the message locally.
 - **Fix.** `LogClient` waits 60 s, as `Viewer` and `eventually` do; the same 11 s hold then passes.
 
+### `ServerStreamsTests.aSessionClosedForGoodEndsItsViewersWithEndedThenEndOfStream`
+
+- **Symptom.** `snapshot != nil` fails inside `connect`, then `ended == .ended`, and `missed` is
+  `undecodable frame` where `end of stream` was expected: the viewer read a whole line that
+  `PresentationCodec.decode` rejected while waiting for the snapshot. No wait timed out; the test took 14 s.
+- **Runs.** Job 156981666905 (run 50860709862, Linux, PR #1319); the rerun of the same head passed, and so did
+  the same patch on two earlier bases.
+- **Cause unresolved.** `ControlStreamOwner` writes each line whole from one thread and shuts the stream on a
+  failed or timed-out write, so the server cannot interleave its own lines. The three `control stream:` log
+  lines in that job come from `ControlStreamFramingTests`, not this stream. The viewer discarded the bad line.
+- **Change.** `Viewer.readFrames` records the decode error, the line's length and first 160 bytes, how many
+  frames decoded before it and whether `hello` was among them, and `connect` prints `missed` when the
+  snapshot never arrives, so a recurrence names the line.
+
 ### `ServerControlSocketTests`: every case reads its reply one step late
 
 - **Symptom.** All four cases fail together: `reply.contains(...)` sees `""` and the next read gets that reply
@@ -312,6 +326,9 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Variant, a mirror mid-sync.** Job 139842358038 (run 45800532014, PR #1113): `security.ubuntu.com` served a
   `noble-security/main` `Packages.gz` whose size did not match its Release file, apt printed
   `File has unexpected size ... Mirror sync in progress?` and the step exited 100. Rerun 139844200541 passed.
+- **Variant, a superseded package.** Job 153762797785 (run 49894122460, PR #1257): `security.ubuntu.com` answered
+  `404 Not Found` for the `python3.12` 3.12.3-1ubuntu0.19 debs the fresh index named, and the step exited 100.
+  Rerun 153764071283 passed.
 
 ### Linux test process killed by SIGPIPE
 
@@ -384,6 +401,18 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   failures and the summary. Read the raw job log first.
 - **Fix.** Already on master in 4ebd6e52 (#966), which shortened those lines.
 
+### `PasteCommandsTests.theInstalledCommandStagesUnderTheXDGCacheFolderAndPrintsTheReply` on Linux
+
+- **Symptom.** `Expectation failed: (reply.paths → nil).first → nil` at the `#require` on the reply's paths, with
+  no other issue: the spawned `agtermctl paste receive` exited inside the 30 s bound and printed an error reply.
+- **Runs.** Job 148073892048 (run 48236808799, aeac7e6b on master), 1 of 30 consecutive master runs.
+- **Cause, not found.** The test discarded the reply's error text. In CI's `swift:6.3.2-noble` image, as an
+  unprivileged user with CI's packages, the suite alone passed 20 of 20 runs and the whole package 15 of 15.
+  Source inspection found no Linux test that changes the umask, rlimits, working directory or environment of
+  the test process, or that touches the fixture.
+- **Change.** The test writes the child's stdout and stderr to fixture files. When a decoded reply has no
+  staged path, the assertion reports the exit status, the reply's error and stderr.
+
 ### Pre-merge runs of the `linux-remote-server` branch (#949)
 
 - **Runs.** Jobs 129484718181, 129507459737, 129526370375 and 129569809198 (runs 42712267063, 42718862438,
@@ -450,11 +479,11 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Fix.** The page holds the counts it reports during setup and sends them after `ready`.
   `TextPageRenderingTests` pins the message order for a diff with changes, one without, and a seeded search.
 
-### `ControlServerPasteTransferTests.testARunnerFailureInsertsNothingAndSaysWhy`
+### `ControlServerPasteTransferTests.testARunnerFailureInsertsNothingAndSaysWhy` and `testAPaneCoveredDuringTheCopyInsertsNothing`
 
 - **Symptom.** `XCTAssertEqual failed: ("Optional("Last login: Mon Nov 23 17:22:29 on ttys001")") is not equal to
   ("Optional("")")`.
-- **Runs.** 45225768061 (PR #1097, job 137871811443).
+- **Runs.** 45225768061 (PR #1097, job 137871811443), the first test; 49252321075 (master), the second.
 - **Cause, demonstrated.** The pane runs `/bin/cat` through `login`, which prints `Last login` on a runner with
   no `~/.hushlogin`. The test took its screen baseline before that line arrived and compared it after the paste.
   Reproduced locally with a pane command that prints a line late while the stub runner holds the copy.
@@ -571,6 +600,36 @@ above. That it follows the drag and paste tests releasing their named pasteboard
   `FakeHosts.effects()` in `PushRegistrationTests` captures strongly, since `PushRegistrations` also calls its
   effects from tasks nobody awaits.
 
+### `HostSessionsTests.anAnswerTravelsOnStandardInputAndItsCommandNamesOnlyThePane`: "Unexpected end of file"
+
+- **Symptom.** `Caught error: .dataCorrupted(... "The given data was not valid JSON." ... "Unexpected end of file")` at
+  the line decoding `server.seen.stdin`.
+- **Runs.** A local `make test-ios`, 2026-12-17; not yet seen on CI.
+- **Cause, from the code.** The test's `TestSSHServer` answered with `.exit`, which writes its reply and closes the
+  channel at once, so the client's answer on stdin could still be in flight when the server recorded nothing more.
+- **Fix.** The test answers with `.exitAfterInput`, which replies only after the client closes its input.
+
+### `WindowContentViewTitlebarTests.testTitlebarShowsMirroredContextWithoutALocalValue`
+
+- **Symptom.** `XCTAssertGreaterThan failed: ("0") is not greater than ("20")` at the context pixel check.
+- **Runs.** Job in run 48011867758, the master push of #1182 (24c96ae4); the next master push passed.
+- **Cause, reproduced locally.** The render shows every title-bar element at 640 pt, and in compact mode the
+  Back/Forward pill left the session context only an ellipsis, so the shown and hidden renders differed by 0 to 3
+  pixels from run to run. Run alone it failed on the first iteration; the bare chevrons it replaced left about 20.
+- **Fix.** The compact pill halves are 20 pt wide, and the test hides Back/Forward in both renders it compares.
+
+### `PageSessionTests.aHostRestartKeepsThePageAndLoadsAgainWhatFailedMeanwhile`
+
+- **Symptom.** `Failing tests:` names it with no expectation text; under the fix's script the step prints
+  `Expectation failed: await eventually { session.pages.covering?.overlay.loadState == .loaded }` after 10.04 s.
+- **Runs.** Job in run 49341843185, the master push of #1217 (668990f8); the next master push passed. Probe run
+  49350075485 on the fix branch failed its first iteration with the message above.
+- **Cause, demonstrated.** The test's first web view load on a `macos-26` runner took 2.3 s to 16.5 s over 19 probe
+  iterations in probe run 49352228999, 4 of them past `eventually`'s default 10 s; with a 60 s cap all 19 passed. The
+  load after the host drops once took 8.3 s. On a 20-core Mac the whole test takes about 7 s.
+- **Fix.** The four waits that cover a web view load take 30 s. `scripts/test-ios.sh` runs the tests without `-quiet`
+  and keeps Swift Testing's issue lines, so a failure names its expectation.
+
 ## Cloudflare Pages preview
 
 ### `Cloudflare Pages` check: "Build failed" at 0 seconds
@@ -590,7 +649,6 @@ Causes not found, left as backlog items with their capture steps:
 
 - `docs/backlog/hosted-tests-hang-in-ci-until-job-timeout.md`
 - `docs/backlog/fish-seam-payload-test-times-out-under-load.md`
-- `docs/backlog/session-host-fixture-start-stalls-before-pidfile.md`
 - `docs/backlog/session-host-sometimes-creates-an-app-rooted-daemon.md`
 - `docs/backlog/overlay-job-cancel-tests-fail-during-ci-stall.md`
 - `docs/backlog/control-calls-stall-under-title-flood-on-ci.md`, the `spam-8` stall, which the retired case no

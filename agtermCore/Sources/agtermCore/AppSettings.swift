@@ -76,6 +76,20 @@ public enum SidebarDensity: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// SidebarWorkspaceWeight is the font weight of sidebar workspace names; `regular` matches session names.
+public enum SidebarWorkspaceWeight: String, Codable, Sendable, CaseIterable {
+    case light
+    case regular
+    case medium
+    case semibold
+    case bold
+
+    /// displayName is the Settings picker's label for the value.
+    public var displayName: String {
+        self == .medium ? "Medium (default)" : rawValue.capitalized
+    }
+}
+
 /// SessionInfoDisplay is where the sidebar draws a session's info line: in every sidebar view, only in the
 /// flagged view, or nowhere. It gates drawing alone; the line, its expiry and its read-back stay either way.
 /// App-wide. Raw-stored, resolved by `effectiveSessionInfoDisplay`.
@@ -147,12 +161,14 @@ public enum DockBounce: String, Codable, Sendable, CaseIterable {
 public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
     // title bar
     case sidebarToggle
+    case backForward
     case workspaceName
     case sessionName
     case windowName
     case remoteHost
     case sessionContext
     case recentSessions
+    case snoozed
     case scratch
     case split
     case overlayToggle
@@ -185,18 +201,22 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
     }
 
     /// Whether the element starts hidden, so its toggle reads off until the user opts in.
-    public var hiddenByDefault: Bool { self == .customCommands || self == .workspaceName || self == .overlayToggle }
+    public var hiddenByDefault: Bool {
+        self == .customCommands || self == .workspaceName || self == .overlayToggle || self == .backForward || self == .snoozed
+    }
 
     /// The human-facing toggle label shown in the Interface settings tab.
     public var displayName: String {
         switch self {
         case .sidebarToggle: return "Sidebar toggle"
+        case .backForward: return "Back and forward"
         case .workspaceName: return "Workspace name"
         case .sessionName: return "Session name"
         case .windowName: return "Window name"
         case .remoteHost: return "Remote host"
         case .sessionContext: return "Session context"
         case .recentSessions: return "Recent sessions"
+        case .snoozed: return "Snoozed sessions"
         case .scratch: return "Scratch terminal"
         case .split: return "Split view"
         case .overlayToggle: return "Hide overlays"
@@ -220,12 +240,14 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
     public var help: String {
         switch self {
         case .sidebarToggle: return "Title-bar button that shows and hides the sidebar"
+        case .backForward: return "Title-bar buttons that go back and forward through the sessions visited in the window"
         case .workspaceName: return "The workspace's name before the session name in the title bar, cut to 24 characters"
         case .sessionName: return "The active session's name in the title bar"
         case .windowName: return "The window's own name in the title bar, once the window is renamed"
         case .remoteHost: return "Cloud and host name in the title bar for a session served by another Mac or host"
         case .sessionContext: return "The line a program sets with agtermctl session context, saying what the session is about"
         case .recentSessions: return "Title-bar button listing the window's recently used sessions"
+        case .snoozed: return "Title-bar button listing the snoozed sessions of every open window, dimmed while none is snoozed"
         case .scratch: return "Title-bar button that shows and hides the session's scratch terminal"
         case .split: return "Title-bar button that splits the session, and hides or shows its split"
         case .overlayToggle: return "Title-bar button that hides and shows the session's overlays, dimmed while it has none"
@@ -256,9 +278,11 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
     public var symbolName: String? {
         switch self {
         case .sidebarToggle: return "sidebar.left"
+        case .backForward: return "chevron.left"
         case .workspaceName, .sessionName, .windowName, .sessionContext: return nil
         case .remoteHost: return "cloud"
         case .recentSessions: return "clock.arrow.circlepath"
+        case .snoozed: return "moon.zzz"
         case .scratch: return "rectangle"
         case .split: return "rectangle.split.2x1"
         case .overlayToggle: return "rectangle.on.rectangle"
@@ -279,7 +303,7 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
     }
 
     /// Which of the two title-bar trailing-cluster separators to draw, from each group's visible button
-    /// count (A = recent-sessions + attention, B = scratch + split, C = dashboard + quick-terminal +
+    /// count (A = recent-sessions + snoozed + attention, B = scratch + split, C = dashboard + quick-terminal +
     /// custom-commands): one sits ONLY where two groups that each still show 2+ buttons meet. Host-free so
     /// it is unit-testable.
     public static func titlebarGroupDividers(countA: Int, countB: Int, countC: Int) -> (afterA: Bool, afterB: Bool) {
@@ -569,8 +593,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// sessionInfoDisplay is the raw `SessionInfoDisplay` for the sidebar info line; nil = always. Resolved by
     /// `effectiveSessionInfoDisplay`.
     public var sessionInfoDisplay: String?
+    /// snoozeWakeMode is the raw `SnoozeWakeMode` a snooze takes when the request names none; nil = quiet.
+    /// Resolved by `effectiveSnoozeWakeMode`.
+    public var snoozeWakeMode: String?
     /// sidebarDensity is the raw `SidebarDensity`; nil = default. Resolved by `effectiveSidebarDensity`.
     public var sidebarDensity: String?
+    /// sidebarWorkspaceWeight is the raw `SidebarWorkspaceWeight`; nil = medium.
+    public var sidebarWorkspaceWeight: String?
     /// Raw `LinkOpenMode`; nil = browser. Resolved by `effectiveLinkOpenMode`.
     public var linkOpenMode: String?
     /// terminalInputSource is the keyboard input source id selected while an agterm window has the keyboard;
@@ -603,6 +632,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         guard let minutes = remoteSleepAfterMinutes, minutes >= 0 else { return 30 }
         return minutes
     }
+    /// macIdleMinutes is how long without keyboard or mouse input this Mac counts as away for the phone, nil for no
+    /// inactivity timer; read it through `effectiveMacIdleMinutes`.
+    public var macIdleMinutes: Int?
+    /// phonesUseTheme is whether phones draw sessions in the theme and cursor this Mac uses; nil/false = off, where
+    /// a phone follows its own light or dark mode.
+    public var phonesUseTheme: Bool?
+    /// pairingSshd is the non-standard ssh server Add Phone pairs through, nil for the system sshd; read it through
+    /// `resolved`, since a disabled entry keeps its fields.
+    public var pairingSshd: PairingSshd?
 
     public init(fontFamily: String? = nil, fontSize: Double? = nil, theme: String? = nil,
                 darkTheme: String? = nil, followSystemAppearance: Bool? = nil,
@@ -636,7 +674,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 htmlOverlayZoom: Double? = nil, welcomeShown: Bool? = nil, overlayRedirectEnabled: Bool? = nil,
                 rebasedAppPath: String? = nil, rebasedMirrorMaxAgeDays: Int? = nil,
                 remoteSleepAfterMinutes: Int? = nil,
-                sessionInfoDisplay: String? = nil, sidebarDensity: String? = nil, inputSourceMode: String? = nil) {
+                sessionInfoDisplay: String? = nil,
+                sidebarDensity: String? = nil, inputSourceMode: String? = nil, macIdleMinutes: Int? = nil,
+                pairingSshd: PairingSshd? = nil, sidebarWorkspaceWeight: String? = nil, phonesUseTheme: Bool? = nil,
+                snoozeWakeMode: String? = nil) {
+        self.snoozeWakeMode = snoozeWakeMode
+        self.sidebarWorkspaceWeight = sidebarWorkspaceWeight
+        self.macIdleMinutes = macIdleMinutes
+        self.phonesUseTheme = phonesUseTheme
+        self.pairingSshd = pairingSshd
         self.inputSourceMode = inputSourceMode
         self.sessionInfoDisplay = sessionInfoDisplay
         self.sidebarDensity = sidebarDensity
@@ -743,6 +789,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         sessionInfoDisplay.flatMap(SessionInfoDisplay.init(rawValue:)) ?? .always
     }
 
+    /// effectiveSnoozeWakeMode is the explicit `snoozeWakeMode` when a KNOWN raw value, else quiet.
+    public var effectiveSnoozeWakeMode: SnoozeWakeMode {
+        snoozeWakeMode.flatMap(SnoozeWakeMode.init(rawValue:)) ?? .quiet
+    }
+
     /// The resolved flagged-view layout: the explicit `flaggedViewLayout` when a KNOWN raw value, else `flat`.
     public var effectiveFlaggedViewLayout: FlaggedViewLayout {
         flaggedViewLayout.flatMap(FlaggedViewLayout.init(rawValue:)) ?? .flat
@@ -807,6 +858,19 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case .idle: return nil
         }
         return raw.flatMap(StatusShape.init(rawValue:))
+    }
+
+    /// statusColorHex is the configured color for one agent status, trimmed; nil for the default and for a
+    /// value that is not a hex color.
+    public func statusColorHex(for status: AgentStatus) -> String? {
+        let stored: String? = switch status {
+        case .active: activeStatusColorHex
+        case .blocked: blockedStatusColorHex
+        case .completed: completedStatusColorHex
+        case .idle: nil
+        }
+        guard let hex = stored?.trimmingCharacters(in: .whitespaces), WatermarkConfig.isValidColorHex(hex) else { return nil }
+        return hex
     }
 
     /// The working directory a new session opens in, resolving `newSessionDirectory` against the supplied
@@ -875,6 +939,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
         return quickTerminalSizePercent
     }
 
+    /// effectiveMacIdleMinutes is the inactivity timer, nil for none, which a stored value outside
+    /// `MacActivity.idleChoices` also resolves to.
+    public var effectiveMacIdleMinutes: Int? {
+        guard let macIdleMinutes, MacActivity.idleChoices.contains(macIdleMinutes) else { return nil }
+        return macIdleMinutes
+    }
+
     /// The resolved sidebar row-text size, clamped. The single read point.
     public var effectiveSidebarFontSize: Double {
         Self.clampSidebarFontSize(sidebarFontSize ?? Self.defaultSidebarFontSize)
@@ -888,6 +959,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// The resolved sidebar density: the explicit `sidebarDensity` when a KNOWN raw value, else `standard`.
     public var effectiveSidebarDensity: SidebarDensity {
         sidebarDensity.flatMap(SidebarDensity.init(rawValue:)) ?? .standard
+    }
+
+    /// effectiveSidebarWorkspaceWeight is the weight the sidebar draws: medium for nil or an unknown raw value.
+    public var effectiveSidebarWorkspaceWeight: SidebarWorkspaceWeight {
+        sidebarWorkspaceWeight.flatMap(SidebarWorkspaceWeight.init(rawValue:)) ?? .medium
     }
 
     /// The outline row height: the clamped point size plus the density's vertical padding, so the default

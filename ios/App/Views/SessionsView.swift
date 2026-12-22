@@ -7,16 +7,32 @@ struct SessionsView: View {
     let host: Host
     let link: HostLink
     let sessions: HostSessions
-    /// show pushes an opened pane.
-    let show: (PaneSession) -> Void
+    let show: (HostSessions.Opened) -> Void
     @State private var asked: SessionList.Row?
-    /// within is the recent filter's span in minutes, nil while the list shows every session.
-    @State private var within: Int?
+    @AppStorage("sessionsShown") private var shown = Shown.all
+    @AppStorage(KeepHostSize.key) private var keepHostSize = false
     @State private var query = ""
+    @State private var creating = false
+    /// reasked is a close the host refused because the group changed, asked again from the list: the row that asked
+    /// first may have left a filtered list by then.
+    @State private var reasked: HostSessions.Closing?
+    @State private var renaming: SessionList.Row?
+    @State private var newName = ""
+    @State private var working: String?
+    @State private var outcome: String?
+    @State private var pending: Task<Void, Never>?
+    @State private var snoozedFolded = true
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            list(narrowing: narrowing(at: timeline.date))
+            list(narrowing: narrowing(at: timeline.date), now: timeline.date)
+        }
+        .disabled(working != nil || sessions.waking)
+        .onDisappear {
+            sessions.stopReaching()
+            pending?.cancel()
+            pending = nil
+            working = nil
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Name or context")
         .navigationTitle(host.name)
@@ -32,14 +48,20 @@ struct SessionsView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Picker("Show", selection: $within) {
-                        Text("All sessions").tag(Int?.none)
-                        ForEach(Self.spans, id: \.self) { Text("Changed in the last \(Self.span($0))").tag(Int?.some($0)) }
+                    Picker("Show", selection: $shown) {
+                        Text("All sessions").tag(Shown.all)
+                        Text("Flagged sessions").tag(Shown.flagged)
+                        ForEach(Shown.spans, id: \.self) { Text("Busy or changed in the last \(Self.span($0.minutes ?? 0))").tag($0) }
                     }
                 } label: {
                     Image(systemName: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                 }
                 .accessibilityIdentifier("sessions-filter")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("New Session", systemImage: "plus") { creating = true }
+                    .disabled(!acting)
+                    .accessibilityIdentifier("sessions-new")
             }
         }
         .refreshable { sessions.reload() }
@@ -49,6 +71,151 @@ struct SessionsView: View {
                 QuestionSheet(name: row.name, question: question, source: sessions.question(for: row.id, window: row.window),
                               answer: { await sessions.answerQuestion($0, pane: $1) },
                               openSession: { open(row.id, window: row.window, pane: question.pane) })
+            }
+        }
+        .sheet(isPresented: $creating) {
+            NewSessionSheet(catalogs: sessions.catalogs) { action, window in create(action, window: window) }
+        }
+        .confirmationDialog(reasked.map { "Close \($0.name) on \(host.name)?" } ?? "",
+                            isPresented: Binding(get: { reasked != nil }, set: { if !$0 { reasked = nil } }),
+                            titleVisibility: .visible, presenting: reasked) { group in
+            Button("Terminate", role: .destructive) { close(group) }
+            Button("Cancel", role: .cancel) {}
+        } message: { group in
+            Text(Self.closeMessage(group, host: host.name))
+        }
+        .alert("Rename \(renaming?.name ?? "")", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+               presenting: renaming) { row in
+            TextField("Name", text: $newName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Rename") { rename(row, to: newName) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("An empty name restores the automatic one.")
+        }
+        .alert(host.name, isPresented: Binding(get: { outcome != nil }, set: { if !$0 { outcome = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(outcome ?? "")
+        }
+        .overlay {
+            if let working = working ?? (sessions.waking ? "Unsnoozing…" : nil) {
+                ProgressView(working)
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityIdentifier("sessions-working")
+            }
+        }
+    }
+
+    /// acting is whether the list can ask its host for a change: connected, serving and not already waiting on one.
+    private var acting: Bool { link.state == .connected && sessions.availability == .serving && working == nil }
+
+    static func closeMessage(_ group: HostSessions.Closing, host: String) -> String {
+        let ends = "Terminate ends it on \(host)."
+        guard !group.companions.isEmpty else { return ends }
+        return ends + " Its companions close with it: " + group.companionNames.joined(separator: ", ") + "."
+    }
+
+    private var rowActions: RowActions {
+        RowActions(host: host.name, offered: offered, act: act, group: { sessions.closing($0.id, window: $0.window) }, close: close,
+                   snooze: snooze, unsnooze: unsnooze,
+                   otherSize: keepHostSize ? ("Open at Phone Size", "arrow.down.right.and.arrow.up.left", { open($0, keeping: false) })
+                       : ("Open at Current Size", "arrow.up.left.and.arrow.down.right", { open($0, keeping: true) }))
+    }
+
+    /// offered are the long-press actions for a row: a snoozed one's snooze actions, then a live one's host actions;
+    /// Flag needs a host reporting flags, and Close one serving the checked close.
+    private func offered(_ row: SessionList.Row) -> [RowAction] {
+        guard acting, !row.stale else { return [] }
+        var actions: [RowAction] = row.snooze == nil ? [] : [.snoozed]
+        guard !row.ended else { return actions }
+        actions += [.rename, .duplicate, .companion]
+        if row.flagged != nil { actions.append(.flag) }
+        if row.snooze == nil { actions.append(.snooze) }
+        if sessions.servesClose(row.window) { actions.append(.close) }
+        return actions
+    }
+
+    private func act(_ action: RowAction, _ row: SessionList.Row) {
+        switch action {
+        case .duplicate:
+            guard let cwd = sessions.cwd(of: row.id, window: row.window) else { return outcome = "\(row.name) is no longer listed." }
+            create(.duplicate(row.id, cwd: cwd), window: row.window)
+        case .companion:
+            create(.companion(row.id), window: row.window)
+        case .close:
+            outcome = "The list is catching up with \(host.name). Try again in a moment."
+        case .rename:
+            newName = row.name
+            renaming = row
+        case .flag:
+            flag(row, on: row.flagged != true)
+        case .snoozed, .snooze:
+            break
+        }
+    }
+
+    private func close(_ group: HostSessions.Closing) {
+        perform("Closing \(group.name)…", unanswered: "\(host.name) did not answer. \(group.name) may have closed: check the list.") {
+            await sessions.close(group)
+        }
+    }
+
+    private func snooze(_ row: SessionList.Row, preset: String?, wake: SnoozeWakeMode?) {
+        let label = preset == nil ? "Changing wake mode…" : "Snoozing \(row.name)…"
+        perform(label, unanswered: "\(host.name) did not answer. The snooze may have changed: check the list.") {
+            await sessions.snooze(row.id, owner: row.snooze?.owner, window: row.window, preset: preset, wake: wake)
+        }
+    }
+
+    private func unsnooze(_ row: SessionList.Row) {
+        perform("Unsnoozing \(row.name)…", unanswered: "\(host.name) did not answer. \(row.name) may still be snoozed: check the list.") {
+            await sessions.unsnooze(row.id, window: row.window)
+        }
+    }
+
+    private func askWaking(_ row: SessionList.Row) {
+        sessions.reach(row.id, window: row.window) { asked = row }
+    }
+
+    private func rename(_ row: SessionList.Row, to name: String) {
+        perform("Renaming \(row.name)…", unanswered: "\(host.name) did not answer. \(row.name) may have been renamed: check the list.") {
+            await sessions.rename(row.id, to: name, window: row.window)
+        }
+    }
+
+    private func flag(_ row: SessionList.Row, on: Bool) {
+        perform("\(on ? "Flagging" : "Unflagging") \(row.name)…",
+                unanswered: "\(host.name) did not answer. The flag may have changed: check the list.") {
+            await sessions.flag(row.id, on: on, window: row.window)
+        }
+    }
+
+    private func create(_ action: SessionAction, window: UUID?) {
+        perform("Creating session…", unanswered: "\(host.name) did not answer. The session may have been created: check the list.") {
+            await sessions.create(action, window: window)
+        }
+    }
+
+    /// perform runs one host action with `label` shown, never resending it. Leaving the list cancels what it would do
+    /// next, so a late reply cannot open a session over another one.
+    private func perform(_ label: String, unanswered: String, _ action: @escaping () async -> HostSessions.Outcome) {
+        working = label
+        pending = Task {
+            let result = await action()
+            guard !Task.isCancelled else { return }
+            working = nil
+            pending = nil
+            switch result {
+            case .done: break
+            case .created(let id, let window): open(id, window: window, pane: nil)
+            case .notYet: outcome = "Session created, but not yet available on this phone."
+            case .createdSnoozed: outcome = "Session created. It shares its parent's snooze."
+            case .changed(let group): reasked = group
+            case .refused(let error): outcome = error
+            case .unanswered: outcome = unanswered
             }
         }
     }
@@ -61,7 +228,7 @@ struct SessionsView: View {
         sessions.alert = nil
         guard !Task.isCancelled else { return }
         switch target {
-        case .question(let row): asked = row
+        case .question(let row): sessions.reach(row.id, window: row.window) { asked = row }
         case .session:
             guard let kind = sessions.kind else { return }
             open(alert.session, window: alert.catalogWindow(kind), pane: alert.pane)
@@ -69,25 +236,36 @@ struct SessionsView: View {
         }
     }
 
-    static let spans = [5, 15, 60]
+    enum Shown: String {
+        case all, flagged
+        case recent5 = "5", recent15 = "15", recent60 = "60"
+
+        static let spans: [Shown] = [.recent5, .recent15, .recent60]
+
+        var minutes: Int? { Int(rawValue) }
+    }
+
+    private var within: Int? { shown.minutes }
 
     static func span(_ minutes: Int) -> String {
         minutes == 60 ? "hour" : "\(minutes) minutes"
     }
 
-    /// filtering is a picked span on a host whose catalogs say when each status changed; any other host lists everything.
-    private var filtering: Bool { within != nil && sessions.reportsChangeTimes == true }
+    /// a span on a host whose catalogs do not say when statuses changed lists everything.
+    private var filtering: Bool { shown == .flagged || (within != nil && sessions.reportsChangeTimes == true) }
 
     /// narrowing is what the workspace lists are narrowed to at `now`, nil while they show everything.
     private func narrowing(at now: Date) -> SessionList.Narrowing? {
-        let cutoff = filtering ? now.addingTimeInterval(-Double(within ?? 0) * 60) : nil
+        let cutoff = filtering ? within.map { now.addingTimeInterval(-Double($0) * 60) } : nil
+        let flagged = shown == .flagged
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cutoff != nil || !query.isEmpty else { return nil }
-        return SessionList.Narrowing(cutoff: cutoff, query: query)
+        guard cutoff != nil || flagged || !query.isEmpty else { return nil }
+        return SessionList.Narrowing(cutoff: cutoff, flagged: flagged, query: query)
     }
 
-    private func list(narrowing: SessionList.Narrowing?) -> some View {
-        List {
+    private func list(narrowing: SessionList.Narrowing?, now: Date) -> some View {
+        let snoozed = narrowing.map { sessions.snoozed.filter($0.keeps) } ?? sessions.snoozed
+        return List {
             if let notice = sessions.notice {
                 Section { Text(notice).foregroundStyle(.secondary) }
                     .accessibilityIdentifier("sessions-notice")
@@ -101,7 +279,7 @@ struct SessionsView: View {
                 }
             }
             if sessions.availability == .serving, !sessions.waiting.isEmpty {
-                NeedsYou(rows: sessions.waiting, open: open, ask: { asked = $0 })
+                NeedsYou(rows: sessions.waiting, actions: rowActions, open: open, ask: askWaking)
                     .disabled(link.state != .connected)
             }
             if case .stopped(let reason) = link.state {
@@ -117,37 +295,70 @@ struct SessionsView: View {
                 Section {
                     if sessions.reportsChangeTimes != false {
                         HStack {
-                            Label("Changed in the last \(Self.span(within))", systemImage: "clock")
+                            Label("Busy or changed in the last \(Self.span(within))", systemImage: "clock")
                             Spacer()
-                            Button("Show all") { self.within = nil }
+                            Button("Show all") { shown = .all }
                         }
                     } else {
-                        Text("\(host.name) does not say when its sessions changed. Update agterm there to filter.")
+                        Text("\(host.name) does not say when its sessions changed. Update agterm there to filter by time.")
                             .foregroundStyle(.secondary)
                     }
                 }
                 .accessibilityIdentifier("sessions-filter-line")
             }
-            content(narrowing: narrowing)
+            if shown == .flagged, sessions.availability == .serving {
+                Section {
+                    HStack {
+                        Label("Flagged sessions", systemImage: "flag")
+                        Spacer()
+                        Button("Show all") { shown = .all }
+                    }
+                }
+                .accessibilityIdentifier("sessions-filter-line")
+            }
+            content(narrowing: narrowing, now: now, snoozed: !snoozed.isEmpty)
+            if sessions.availability == .serving, !snoozed.isEmpty {
+                SnoozedSection(rows: snoozed, folded: narrowing == nil && snoozedFolded, foldable: narrowing == nil, now: now,
+                               actions: rowActions, open: open, ask: askWaking) { snoozedFolded.toggle() }
+                    .disabled(link.state != .connected)
+            }
         }
         .listSectionSpacing(.compact)
     }
 
     private func open(_ row: SessionList.Row) {
-        open(row.id, window: row.window, pane: row.question?.pane)
+        open(row, keeping: nil)
     }
 
-    private func open(_ id: UUID, window: UUID?, pane: UUID?) {
+    private func open(_ row: SessionList.Row, keeping: Bool?) {
+        open(row.id, window: row.window, pane: row.question?.pane, keeping: keeping)
+    }
+
+    private func open(_ id: UUID, window: UUID?, pane: UUID?, keeping: Bool? = nil) {
         asked = nil
-        if let opened = sessions.openPane(id, window: window, pane: pane) { show(opened) }
+        sessions.reach(id, window: window) {
+            if let opened = sessions.open(id, window: window, pane: pane, keeping: keeping) { show(opened) }
+        }
     }
 
-    /// banner says why a list on screen is dimmed while it is being reached again; a refusal or a stopped link is not that.
+    /// banner gives the link's failure while it is down and the session list's while it is up; a stopped link, or a
+    /// refusal while connected, gets none.
     private var banner: String? {
         if case .stopped = link.state { return nil }
+        let up = link.state == .connected
+        if up, case .cannotServe = sessions.availability { return nil }
         let catching = sessions.catalogs.contains { $0.snapshot != nil && $0.refusal == nil && !$0.fresh }
-        guard catching || (!sessions.current && !sessions.catalogs.isEmpty) else { return nil }
-        return link.state == .connected ? "Catching up with \(host.name)…" : "Reconnecting… sessions keep running on \(host.name)."
+        guard catching || (!sessions.current && !sessions.catalogs.isEmpty) else {
+            if up { return sessions.dropped.map { "Cannot load \(host.name)'s sessions: \(Self.listStopped($0))." } }
+            return link.failure.map { "Cannot reach \(host.name): \($0)." }
+        }
+        if up { return "Catching up with \(host.name)…" + (sessions.dropped.map { " Last try: \(Self.listStopped($0))." } ?? "") }
+        return "Reconnecting… sessions keep running on \(host.name)." + (link.failure.map { " Last try: \($0)." } ?? "")
+    }
+
+    /// listStopped words a session-list stream's end; "closed" is a stream that ended without an exit status.
+    static func listStopped(_ reason: String) -> String {
+        reason == "closed" ? "the session list stopped" : "the session list stopped (\(reason))"
     }
 
     static func stopped(_ reason: LinkError, host: String) -> String {
@@ -170,12 +381,13 @@ struct SessionsView: View {
         return false
     }
 
-    @ViewBuilder private func content(narrowing: SessionList.Narrowing?) -> some View {
+    /// content is every catalog's tree; `snoozed` says the Snoozed section below has rows, so the list is not empty.
+    @ViewBuilder private func content(narrowing: SessionList.Narrowing?, now: Date, snoozed: Bool) -> some View {
         switch sessions.availability {
         case .cannotServe(let reason):
             Section { Text(reason).foregroundStyle(.secondary) }
-        case .unanswered:
-            Section { Text("\(host.name) did not say what it serves. Pull to try again.").foregroundStyle(.secondary) }
+        case .unanswered(let why):
+            Section { Text(verbatim: "\(host.name) did not say what it serves: \(why). Pull to try again.").foregroundStyle(.secondary) }
         case .noOpenWindows:
             ContentUnavailableView("No open windows", systemImage: "macwindow",
                                    description: Text("Open a window on \(host.name) to see its sessions here."))
@@ -184,10 +396,13 @@ struct SessionsView: View {
             if catalogs.isEmpty, !stopped {
                 Section { ProgressView("Loading sessions…") }
             }
-            let shown = narrowing.map { narrowing in catalogs.filter { shows($0, narrowing) } } ?? catalogs
-            if let narrowing, shown.isEmpty, !catalogs.isEmpty {
+            let shown = narrowing.map { narrowing in catalogs.filter { shows($0, narrowing, now: now) } } ?? catalogs
+            if let narrowing, shown.isEmpty, !snoozed, !catalogs.isEmpty {
                 if narrowing.query.isEmpty {
-                    Section { Text("Nothing changed in the last \(Self.span(within ?? 0)).").foregroundStyle(.secondary) }
+                    Section {
+                        Text(narrowing.flagged ? "No flagged sessions." : "Nothing busy or changed in the last \(Self.span(within ?? 0)).")
+                            .foregroundStyle(.secondary)
+                    }
                         .accessibilityIdentifier("sessions-filter-empty")
                 } else {
                     ContentUnavailableView.search(text: narrowing.query)
@@ -196,41 +411,41 @@ struct SessionsView: View {
             ForEach(shown, id: \.window) { catalog in
                 if catalogs.count > 1, let window = catalog.window {
                     let folded = narrowing == nil && sessions.foldedWindows.contains(window)
-                    let heading = WindowHeader(catalog: catalog, folded: folded, foldable: narrowing == nil) {
+                    let heading = WindowHeader(catalog: catalog, folded: folded, foldable: narrowing == nil, now: now) {
                         sessions.toggleWindowFold(window)
                     }
                     if folded || catalog.refusal != nil || catalog.snapshot == nil {
                         Section {} header: { heading }
-                        if !folded { block(catalog, narrowing: narrowing, heading: nil) }
+                        if !folded { block(catalog, narrowing: narrowing, heading: nil, now: now) }
                     } else {
-                        block(catalog, narrowing: narrowing, heading: heading)
+                        block(catalog, narrowing: narrowing, heading: heading, now: now)
                     }
                 } else {
-                    block(catalog, narrowing: narrowing, heading: nil)
+                    block(catalog, narrowing: narrowing, heading: nil, now: now)
                 }
             }
         }
     }
 
     /// shows is a catalog holding a session `narrowing` keeps; one not current shows anyway, since it cannot tell.
-    private func shows(_ catalog: HostSessions.Catalog, _ narrowing: SessionList.Narrowing) -> Bool {
+    private func shows(_ catalog: HostSessions.Catalog, _ narrowing: SessionList.Narrowing, now: Date) -> Bool {
         guard catalog.fresh, catalog.refusal == nil, let snapshot = catalog.snapshot else { return true }
-        return !SessionList.build(snapshot).keeping(narrowing.keeps).workspaces.isEmpty
+        return !SessionList.build(snapshot, now: now).narrowed(by: narrowing).workspaces.isEmpty
     }
 
     /// block is one catalog's sessions, those `narrowing` keeps when set, or why it has none to show; `heading` is the
     /// window's, set to sit on the catalog's first section.
     @ViewBuilder private func block(_ catalog: HostSessions.Catalog, narrowing: SessionList.Narrowing?,
-                                    heading: WindowHeader?) -> some View {
+                                    heading: WindowHeader?, now: Date) -> some View {
         if let refusal = catalog.refusal {
             Section { Text(refusal).foregroundStyle(.secondary) }
                 .accessibilityIdentifier("sessions-refusal")
         }
         if let snapshot = catalog.snapshot {
-            let built = SessionList.build(snapshot, window: catalog.window)
-            SessionTree(list: narrowing.map { built.keeping($0.keeps) } ?? built, window: catalog.window, narrowing: narrowing,
+            let built = SessionList.build(snapshot, window: catalog.window, now: now)
+            SessionTree(list: narrowing.map { built.narrowed(by: $0) } ?? built, window: catalog.window, narrowing: narrowing,
                         heading: heading, live: catalog.fresh && link.state == .connected,
-                        sessions: sessions, open: open, ask: { asked = $0 })
+                        sessions: sessions, actions: rowActions, open: open, ask: askWaking)
         } else if catalog.refusal == nil, !stopped {
             Section { ProgressView("Loading \(catalog.name ?? "sessions")…") }
         }
@@ -242,6 +457,7 @@ private struct WindowHeader: View {
     let catalog: HostSessions.Catalog
     let folded: Bool
     let foldable: Bool
+    let now: Date
     let toggle: () -> Void
 
     var body: some View {
@@ -260,7 +476,7 @@ private struct WindowHeader: View {
     private var label: some View {
         HStack(spacing: 8) {
             Text(catalog.name ?? "").font(.title3.bold()).foregroundStyle(Color(uiColor: .label)).lineLimit(1)
-            if catalog.fresh, let worst = catalog.snapshot.flatMap(SessionList.worst) { StatusMark(state: worst) }
+            if catalog.fresh, let worst = catalog.snapshot.flatMap({ SessionList.worst($0, now: now) }) { StatusMark(status: worst) }
             Spacer(minLength: 0)
             if foldable { FoldChevron(folded: folded) }
         }
@@ -283,16 +499,50 @@ private struct FoldChevron: View {
 /// NeedsYou lists the sessions waiting on the user across every window, each acting on its own window.
 private struct NeedsYou: View {
     let rows: [SessionList.Row]
+    let actions: RowActions
     let open: (SessionList.Row) -> Void
     let ask: (SessionList.Row) -> Void
 
     var body: some View {
         Section {
-            ForEach(rows) { SessionRow(row: $0, open: open, ask: ask) }
+            ForEach(rows) { SessionRow(row: $0, actions: actions, open: open, ask: ask) }
         } header: {
             Text("NEEDS YOU").foregroundStyle(.orange)
         }
         .listRowBackground(Color.orange.opacity(0.15))
+    }
+}
+
+/// SnoozedSection lists the snoozed sessions of every window, soonest return first, folded until opened; a narrowed
+/// list shows it open with the rows the narrowing keeps.
+private struct SnoozedSection: View {
+    let rows: [SessionList.Row]
+    let folded: Bool
+    let foldable: Bool
+    let now: Date
+    let actions: RowActions
+    let open: (SessionList.Row) -> Void
+    let ask: (SessionList.Row) -> Void
+    let toggle: () -> Void
+
+    var body: some View {
+        Section {
+            if !folded {
+                ForEach(rows) { SessionRow(row: $0, now: now, actions: actions, open: open, ask: ask) }
+            }
+        } header: {
+            Button(action: toggle) {
+                HStack(spacing: 6) {
+                    Label("Snoozed (\(rows.count))", systemImage: "moon.zzz")
+                    Spacer(minLength: 0)
+                    if foldable { FoldChevron(folded: folded) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!foldable)
+            .accessibilityIdentifier("sessions-snoozed")
+        }
     }
 }
 
@@ -306,6 +556,7 @@ private struct SessionTree: View {
     let heading: WindowHeader?
     let live: Bool
     let sessions: HostSessions
+    let actions: RowActions
     let open: (SessionList.Row) -> Void
     let ask: (SessionList.Row) -> Void
 
@@ -345,7 +596,8 @@ private struct SessionTree: View {
     }
 
     private func rows(_ workspace: SessionList.Workspace) -> some View {
-        ForEach(workspace.rows) { SessionRow(row: $0, cutoff: shownSince($0), open: open, ask: ask) }
+        ForEach(workspace.rows) { SessionRow(row: $0, cutoff: shownSince($0), plainIcon: narrowing?.flagged == true, actions: actions,
+                                              open: open, ask: ask) }
             .opacity(live ? 1 : 0.5)
             .disabled(!live)
     }
@@ -380,16 +632,54 @@ private struct WorkspaceHeader: View {
     }
 }
 
+private enum RowAction {
+    /// snoozed is a snoozed row's Unsnooze, Snooze for and Wake Mode; snooze is an unsnoozed row's Snooze presets.
+    case snoozed, rename, duplicate, companion, flag, snooze, close
+}
+
+private struct RowActions {
+    let host: String
+    let offered: (SessionList.Row) -> [RowAction]
+    let act: (RowAction, SessionList.Row) -> Void
+    /// group is the close a row confirms, nil while the catalog is catching up.
+    let group: (SessionList.Row) -> HostSessions.Closing?
+    let close: (HostSessions.Closing) -> Void
+    let snooze: (SessionList.Row, _ preset: String?, _ wake: SnoozeWakeMode?) -> Void
+    let unsnooze: (SessionList.Row) -> Void
+    let otherSize: (title: String, symbol: String, open: (SessionList.Row) -> Void)
+}
+
 /// SessionRow opens its session on tap; a row holding an agent question opens the question instead, with Open on a
-/// swipe and both in the long-press menu, each opening the pane the question was held for.
+/// swipe, both in the long-press menu, each opening the pane the question was held for. A live row's long-press menu
+/// also offers the host actions.
 private struct SessionRow: View {
     let row: SessionList.Row
     /// cutoff is the recent filter's; a row changed since it shows when its status took its value.
     var cutoff: Date?
+    /// plainIcon drops the flagged fill where every row is flagged, as the Mac's flagged layouts do.
+    var plainIcon = false
+    /// now is the Snoozed section's clock: set, the row says when it returns in place of its context line.
+    var now: Date?
+    let actions: RowActions
     let open: (SessionList.Row) -> Void
     let ask: (SessionList.Row) -> Void
+    /// closing is confirmed on this row, so a session listed twice (Needs You and its workspace) asks where it was tapped.
+    @State private var closing: HostSessions.Closing?
 
     var body: some View {
+        content
+            .confirmationDialog(closing.map { "Close \($0.name) on \(actions.host)?" } ?? "",
+                                isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
+                                titleVisibility: .visible, presenting: closing) { group in
+                Button("Terminate", role: .destructive) { actions.close(group) }
+                Button("Cancel", role: .cancel) {}
+            } message: { group in
+                Text(SessionsView.closeMessage(group, host: actions.host))
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        let offered = now == nil ? actions.offered(row) : actions.offered(row).filter { $0 == .snoozed }
         if row.question != nil, !row.stale {
             button
                 .swipeActions(edge: .trailing) {
@@ -400,9 +690,64 @@ private struct SessionRow: View {
                 .contextMenu {
                     Button("Answer", systemImage: "questionmark.bubble") { ask(row) }
                     Button("Open Session", systemImage: "terminal") { open(row) }
+                    otherSize
+                    if !offered.isEmpty { Divider() }
+                    menu(offered)
                 }
+        } else if sizable || !offered.isEmpty {
+            button.contextMenu {
+                otherSize
+                if sizable, !offered.isEmpty { Divider() }
+                menu(offered)
+            }
         } else {
             button
+        }
+    }
+
+    private var sizable: Bool { !row.page && !row.ended && !row.stale }
+
+    @ViewBuilder private var otherSize: some View {
+        if sizable {
+            Button(actions.otherSize.title, systemImage: actions.otherSize.symbol) { actions.otherSize.open(row) }
+        }
+    }
+
+    @ViewBuilder private func menu(_ offered: [RowAction]) -> some View {
+        ForEach(offered, id: \.self) { action in
+            switch action {
+            case .snoozed:
+                if let snooze = row.snooze {
+                    let parent = snooze.owner != row.id
+                    Button(SessionSnooze.unsnoozeTitle(wakesParent: snooze.wakesParent), systemImage: "sun.max") { actions.unsnooze(row) }
+                    Menu(SessionSnooze.snoozeForTitle(editsParent: parent), systemImage: "moon.zzz") { presets }
+                    Menu(SessionSnooze.wakeModeTitle(editsParent: parent), systemImage: "bell") {
+                        Picker(SessionSnooze.wakeModeTitle(editsParent: parent),
+                               selection: Binding(get: { snooze.mode }, set: { actions.snooze(row, nil, $0) })) {
+                            ForEach(SnoozeWakeMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    }
+                    if offered.count > 1 { Divider() }
+                }
+            case .snooze: Menu("Snooze", systemImage: "moon.zzz") { presets }
+            case .rename: Button("Rename…", systemImage: "pencil") { actions.act(.rename, row) }
+            case .duplicate: Button("Duplicate Session", systemImage: "plus.square.on.square") { actions.act(.duplicate, row) }
+            case .companion: Button("New Companion", systemImage: "rectangle.badge.plus") { actions.act(.companion, row) }
+            case .flag:
+                Button(row.flagged == true ? "Unflag" : "Flag", systemImage: row.flagged == true ? "flag.slash" : "flag") { actions.act(.flag, row) }
+            case .close:
+                Button("Close Session…", systemImage: "xmark.square", role: .destructive) {
+                    guard let group = actions.group(row) else { return actions.act(.close, row) }
+                    closing = group
+                }
+            }
+        }
+    }
+
+    private var presets: some View {
+        ForEach(SessionSnooze.presets, id: \.name) { preset in
+            Button(SessionSnooze.presetTitle(preset.name)) { actions.snooze(row, preset.name, nil) }
         }
     }
 
@@ -413,18 +758,30 @@ private struct SessionRow: View {
             .accessibilityIdentifier("sessions-row-\(row.name)")
     }
 
+    private var symbol: String {
+        if row.page { return "list.bullet.rectangle" }
+        return switch row.split {
+        case .leftRight: "rectangle.split.2x1"
+        case .topBottom: "rectangle.split.1x2"
+        case nil: "terminal"
+        }
+    }
+
+    private var title: some View {
+        let name = row.parentName.map { "\($0) › \(row.name)" } ?? row.name
+        return Text(([row.windowName, row.workspaceName].compactMap { $0 } + [name]).joined(separator: " · "))
+            .foregroundStyle(row.ended ? Color(uiColor: .secondaryLabel) : TintedIcon.color(row.tint, part: .name) ?? Color(uiColor: .label))
+    }
+
     private var label: some View {
         HStack(spacing: 8) {
-            TintedIcon(symbol: row.flagged ? "terminal.fill" : "terminal", tint: row.tint)
+            TintedIcon(symbol: row.flagged == true && !plainIcon ? "\(symbol).fill" : symbol, tint: row.tint)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(row.name)
-                        .foregroundStyle(row.ended ? Color(uiColor: .secondaryLabel) : TintedIcon.color(row.tint, part: .name) ?? Color(uiColor: .label))
-                    if let window = row.windowName {
-                        Text(window).font(.caption).foregroundStyle(Color(uiColor: .secondaryLabel)).lineLimit(1)
-                    }
-                }
-                if let question = row.question {
+                title
+                if let now, let snooze = row.snooze {
+                    Text("\(snooze.mode.summary) · \(SnoozeReturnTime(snooze.returns, now: now).backText)")
+                        .font(.caption).foregroundStyle(Color(uiColor: .secondaryLabel)).lineLimit(1)
+                } else if let question = row.question {
                     Label(question.ask.title, systemImage: "questionmark.bubble")
                         .font(.caption).foregroundStyle(.orange).lineLimit(2)
                         .accessibilityIdentifier("sessions-row-question-\(row.name)")
@@ -438,7 +795,7 @@ private struct SessionRow: View {
                     .font(.caption).foregroundStyle(Color(uiColor: .secondaryLabel)).lineLimit(1)
             }
             if let status = row.status, status.state != .idle {
-                StatusMark(state: status.state, color: status.color)
+                StatusMark(status: status)
             }
         }
         .padding(.leading, CGFloat(row.depth) * 20)
@@ -447,7 +804,7 @@ private struct SessionRow: View {
 }
 
 /// TintedIcon is a sidebar row's icon as the Mac draws it, in the row's tint when the tint colors the icon.
-private struct TintedIcon: View {
+struct TintedIcon: View {
     let symbol: String
     let tint: SidebarTint?
 

@@ -55,6 +55,20 @@ public struct AgentHooksFiles {
         }
     }
 
+    /// AgyStatusLineResult is the outcome of the `statusLine` merge into agy's `settings.json`.
+    public enum AgyStatusLineResult: Equatable, Sendable {
+        case installed, wrapped, alreadyConfigured, userOwned, unparseable, unreadable, writeFailed, noSettings
+        /// skipped is a status line left alone because agterm's hooks are not in place to end what it reports.
+        case skipped
+
+        public var isWarning: Bool {
+            switch self {
+            case .userOwned, .unparseable, .unreadable, .writeFailed: true
+            case .installed, .wrapped, .alreadyConfigured, .noSettings, .skipped: false
+            }
+        }
+    }
+
     /// CopilotResult is the outcome of writing `~/.copilot/hooks/agterm-status.json`.
     public enum CopilotResult: Equatable, Sendable {
         case installed, alreadyConfigured, userOwned, unparseable, unreadable, writeFailed, noCopilot
@@ -98,12 +112,18 @@ public struct AgentHooksFiles {
         public let codex: CodexResult
         public let pi: PiResult
         public let agy: AgyResult
+        public let agyStatusLine: AgyStatusLineResult
         public let copilot: CopilotResult
         /// interruptSkipped is a merge that left no agterm `Interrupt` entry: no readable version of 2.1.101 or later,
         /// and none from an earlier install.
         public let interruptSkipped: Bool
+        /// rcSkipped is the shell config files left alone because they could not be read, relative to the home.
+        public let rcSkipped: [String]
 
-        public var isWarning: Bool { settingsSkipped || codex.isWarning || pi.isWarning || agy.isWarning || copilot.isWarning }
+        public var isWarning: Bool {
+            settingsSkipped || !rcSkipped.isEmpty || codex.isWarning || pi.isWarning || agy.isWarning || agyStatusLine.isWarning
+                || copilot.isWarning
+        }
     }
 
     public let source: URL
@@ -138,13 +158,14 @@ public struct AgentHooksFiles {
         try bakeToolPath()
         let writesInterrupt = AgentHooksInstall.claudeReadsUnknownHookEvents(versionOutput: claudeVersion)
         let claude = try mergeClaudeSettings(writesInterrupt: writesInterrupt)
-        try appendShellRC()
+        let rcSkipped = try appendShellRC()
         let codex = try mergeCodexConfig(jqAvailable: jqAvailable)
         let pi = try installPiExtension()
         let agy = mergeAgyHooks()
+        let agyStatusLine = mergeAgyStatusLine(after: agy)
         let copilot = installCopilotHooks()
-        return Outcome(settingsSkipped: claude.skipped, codex: codex, pi: pi, agy: agy, copilot: copilot,
-                       interruptSkipped: !claude.skipped && !claude.holdsInterrupt)
+        return Outcome(settingsSkipped: claude.skipped, codex: codex, pi: pi, agy: agy, agyStatusLine: agyStatusLine, copilot: copilot,
+                       interruptSkipped: !claude.skipped && !claude.holdsInterrupt, rcSkipped: rcSkipped)
     }
 
     private func copyScripts() throws {
@@ -215,18 +236,26 @@ public struct AgentHooksFiles {
         return (false, holdsInterrupt)
     }
 
-    private func appendShellRC() throws {
+    private func appendShellRC() throws -> [String] {
+        var skipped: [String] = []
         for name in [".zshrc", ".bashrc", ".config/fish/config.fish"] {
             let rc = home.appendingPathComponent(name)
             let fish = name.hasSuffix(".fish")
             if fish, !FileManager.default.fileExists(atPath: rc.deletingLastPathComponent().path) { continue }
-            let existing = (try? String(contentsOf: rc, encoding: .utf8)) ?? ""
+            let existing: String
+            do {
+                existing = try Self.readExisting(at: rc) ?? ""
+            } catch {
+                skipped.append(name)
+                continue
+            }
             let scriptName = fish ? AgentHooksInstall.fishIntegrationRelativePath : AgentHooksInstall.integrationRelativePath
             let result = AgentHooksInstall.appendShellRC(existing: existing, scriptDir: destination.path, scriptName: scriptName)
             guard result.changed else { continue }
             let mode = AgentHooksInstall.posixMode(ofFile: (Self.symlinkTarget(of: rc) ?? rc).path)
             try writePreservingSymlink(result.contents, to: rc, posixMode: mode)
         }
+        return skipped
     }
 
     // an unmarked same-named extension is user-owned and left alone; no backup, the extension carries no user state
@@ -267,17 +296,38 @@ public struct AgentHooksFiles {
         case .userOwned: return .userOwned
         case .unparseable: return .unparseable
         case .merged(let contents):
-            let mode = AgentHooksInstall.posixMode(ofFile: (Self.symlinkTarget(of: hooks) ?? hooks).path)
-            do {
-                if let existing, !existing.isEmpty {
-                    try AgentHooksInstall.writeFile(existing, toPath: AgentHooksInstall.backupPath(for: hooks.path), posixMode: mode)
-                }
-                try writePreservingSymlink(contents, to: hooks, posixMode: mode)
-            } catch {
-                return .writeFailed
-            }
+            do { try writeWithBackup(contents, to: hooks, replacing: existing) } catch { return .writeFailed }
             return .merged
         }
+    }
+
+    // only beside agterm's own hooks: the status line reports active once an approval is answered, and only their
+    // Stop ends that turn
+    private func mergeAgyStatusLine(after hooks: AgyResult) -> AgyStatusLineResult {
+        guard hooks == .merged || hooks == .alreadyConfigured else { return .skipped }
+        let settings = URL(fileURLWithPath: AgentHooksInstall.Agy.settingsPath(home: home.path))
+        guard FileManager.default.fileExists(atPath: settings.deletingLastPathComponent().path) else { return .noSettings }
+        let existing: String?
+        do { existing = try Self.readExisting(at: settings) } catch { return .unreadable }
+        let contents: String
+        let result: AgyStatusLineResult
+        switch AgentHooksInstall.Agy.mergeStatusLine(existing: existing, scriptDir: destination.path) {
+        case .unchanged: return .alreadyConfigured
+        case .userOwned: return .userOwned
+        case .unparseable: return .unparseable
+        case .merged(let merged): (contents, result) = (merged, .installed)
+        case .wrapped(let merged): (contents, result) = (merged, .wrapped)
+        }
+        do { try writeWithBackup(contents, to: settings, replacing: existing) } catch { return .writeFailed }
+        return result
+    }
+
+    private func writeWithBackup(_ contents: String, to url: URL, replacing existing: String?) throws {
+        let mode = AgentHooksInstall.posixMode(ofFile: (Self.symlinkTarget(of: url) ?? url).path)
+        if let existing, !existing.isEmpty {
+            try AgentHooksInstall.writeFile(existing, toPath: AgentHooksInstall.backupPath(for: url.path), posixMode: mode)
+        }
+        try writePreservingSymlink(contents, to: url, posixMode: mode)
     }
 
     // only an existing Copilot root is touched; the file is ours alone, so it gets no backup, and a failed write is
@@ -408,6 +458,21 @@ extension AgentHooksFiles.Outcome {
         return "Claude Code hooks merged into ~/.claude/settings.json; the interrupt hook was not added, since it needs "
             + "Claude Code 2.1.101 or later on your PATH. Run this again after upgrading Claude Code or putting it on PATH."
     }
+
+    /// agyText is the agy report line; with no agy installed, the hooks' line alone says so.
+    public var agyText: String {
+        agy == .noAgy ? agy.text : agy.text + " " + agyStatusLine.text
+    }
+
+    /// rcText is the one-line report of the shell integration's source line.
+    public var rcText: String {
+        if rcSkipped.isEmpty {
+            return "The source line is in ~/.zshrc and ~/.bashrc (and ~/.config/fish/config.fish if ~/.config/fish exists)."
+        }
+        let names = rcSkipped.map { "~/" + $0 }.joined(separator: ", ")
+        return "The source line was NOT added to \(names), which couldn't be read as UTF-8 text and was left untouched. "
+            + "Check the file's permissions and encoding, then run this again."
+    }
 }
 
 extension AgentHooksFiles.CodexResult {
@@ -481,6 +546,33 @@ extension AgentHooksFiles.AgyResult {
             return "agy hooks couldn't be written to ~/.gemini/config/hooks.json (check its permissions, or its link's target), so they were skipped."
         case .noAgy:
             return "No ~/.gemini/config found, so agy hooks were skipped. Start agy once, then run this again."
+        }
+    }
+}
+
+extension AgentHooksFiles.AgyStatusLineResult {
+    /// text is the one-line report of this outcome; agy reads settings.json when it starts.
+    public var text: String {
+        let file = "~/.gemini/antigravity-cli/settings.json"
+        switch self {
+        case .installed:
+            return "agy status line set in \(file), so approval prompts show as blocked. Restart agy to load it."
+        case .wrapped:
+            return "agy's status line in \(file) now runs your own command through agterm's, so approval prompts show as blocked. Restart agy to load it."
+        case .alreadyConfigured:
+            return "agy's status line in \(file) already reports approval prompts."
+        case .userOwned:
+            return "agy's status line in \(file) is disabled, not a command, or an edited agterm one, so agterm left it untouched; approval prompts show as blocked only if it still runs agterm's."
+        case .unparseable:
+            return "Your \(file) isn't valid JSON, so agterm left it untouched. Fix it and run this again."
+        case .unreadable:
+            return "Your \(file) exists but couldn't be read, so agterm left it untouched."
+        case .writeFailed:
+            return "agy's status line couldn't be written to \(file) (check its permissions, or its link's target), so approval prompts show as active."
+        case .noSettings:
+            return "No ~/.gemini/antigravity-cli found, so agy's status line was skipped. Start agy once, then run this again."
+        case .skipped:
+            return "agy's status line was left alone, since agterm's agy hooks are not installed."
         }
     }
 }

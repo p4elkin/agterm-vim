@@ -28,7 +28,7 @@ The page opens as a floating panel over this session and the script waits for it
 (default 95) for documents, plans and anything long. Pass `--fit` instead for a short draft such as a commit
 message, a comment or a short PR body: the panel opens at a size estimated from the text.
 The width follows the draft's longest line within 60..100 columns, plain text and markdown alike, and the
-height follows the wrapped rows plus one spare. agterm limits each side to 80% of the session, and anything
+height follows the wrapped rows plus one spare, and any `--notes` cards. agterm limits each side to 80% of the session, and anything
 taller, a wide table or an opened note scrolls. The estimate is for agterm's HTML page zoom of 1.0; agterm
 reports the zoom only once a page is open, so at any other zoom the panel resizes once right after it
 opens, to the estimate times the zoom. A zoom changed while the page is up does not resize it. `--pane left|right` puts the page over one
@@ -154,9 +154,10 @@ is shown as source text.
 Launch, backup, exit codes, `--pane`, `--size`, `--title` and `--notes` work as in any review; `--fit` is refused.
 The page shows in a sandboxed frame as a static preview: its scripts do not run and no connection is made for it,
 so remote images, fonts, stylesheets and frames are missing, and a page built by script shows only its static
-markup. Inline CSS and `data:` images and fonts render. Text cannot be selected, links are not followed, hover
-effects do not show, and every `<details>` is opened. Tags that could load past the preview (`base`, `model`, a meta
-refresh, `link` hints such as `preload`) are removed, also where the page only shows them as text, and an embedded
+markup. Inline CSS and `data:` images and fonts render. Text cannot be selected, hover effects do not show,
+and every `<details>` is opened. A ⌘-click on a link with an absolute http or https address opens it in the
+browser after agterm asks; any other ⌘-click does nothing. Tags that could load past the preview (`base`, `model`, a meta refresh,
+`link` hints such as `preload`) are removed, also where the page only shows them as text, and an embedded
 `srcdoc` frame shows as an empty box. A page that still forms such a tag after a few passes exits 1 before anything opens.
 
 A click notes the innermost element under the pointer. Its record covers the source lines from its start tag to
@@ -178,9 +179,8 @@ The agent pins its own notes to lines of the document under review with `--notes
 user's opinion would help with ("not sure about this, did it because ..."), and for the follow-up after a
 review (see Process). A question he can answer from the question alone stays in the chat or in Claude Code's own
 question dialog. Questions about code elsewhere go in a context document the agent writes under a `mktemp -d`
-directory (the excerpts, each labelled with its path and line range), with the notes pinned to it. `--notes`
-cannot be combined with `--fit`, and a draft review never takes it: it stays plain, so an empty stdout keeps
-meaning a clean draft.
+directory (the excerpts, each labelled with its path and line range), with the notes pinned to it. When reviewing a
+draft before posting, omit `--notes` so empty stdout still means a clean draft.
 
 A ```` ```mermaid ```` block renders as its diagram, so a context document can show a flow instead of describing it.
 
@@ -194,10 +194,10 @@ The file is a non-empty JSON array; each note has only these keys:
 
 | key | rule |
 |---|---|
-| `kind` | `question` (must be answered before the page submits), `remark` or `change` (an optional reply) |
+| `kind` | `question` (must be answered before the page submits, unless the user saved a file note), `remark` or `change` (an optional reply) |
 | `text` | non-blank; shown as plain text |
 | `lines` | required: `"N"` or `"N-M"` in the document, or `null` for the whole file |
-| `options` | questions only, non-empty: objects with `label` (non-blank, distinct), optional `description`, and optional `recommended: true` on at most one |
+| `options` | questions only, non-empty: objects with `label` (non-blank, distinct), optional `description`, optional `recommended: true` on at most one, and optional `checked: true` (with `multi` only) to preselect it |
 | `multi` | `true` or `false`, only with `options`: checkboxes instead of radio buttons |
 
 ```json
@@ -213,8 +213,10 @@ line when no block covers that line. Color marks the kind (question red, remark 
 question takes one of its choices or the user's own answer (with `multi`, any choices plus an answer, a "none
 of these" box the page adds itself, so never list one as an option, and a "select all" link that toggles every
 option); a remark or a change takes an optional reply; the user's own notes work as usual around the cards.
-Mark the agent's pick with `recommended`, list it first and give the reason in its description: the page tags
-it and preselects nothing.
+Mark the agent's pick with `recommended`, list it first and give the reason in its description: `recommended`
+only adds a tag and ticks nothing. A `checked` option starts ticked on a first load, which makes it the answer if
+the user submits without touching the card; a box he cleared stays cleared over a reload only while the page keeps
+its storage, so a reload after taking the lead back ticks the defaults again.
 
 The result is JSON:
 
@@ -225,9 +227,12 @@ The result is JSON:
 ```
 
 `notes` are the user's own notes (the file note first, then by line); `replies` hold one entry per answered
-question or replied remark or change, in id order. `lines` is `null` for a file-level note or reply. An
-ignored remark or change adds nothing. A `multi` question answered "none of these" has `"none": true` and empty
-`picks`: the user declined every option, and `text` may say why.
+or deferred question and per replied remark or change, in id order. `lines` is `null` for a file-level note or
+reply. An ignored remark or change adds nothing. A `multi` question answered "none of these" has `"none": true`
+and empty `picks`: the user declined every option, and `text` may say why. A question left unanswered under a
+file note has `"deferred": true`, empty `picks` and the text "no choice yet, see the file note": the user left
+it open, and the file note may say what he needs to decide. Give that context and ask the question again in the
+next round; when the note says nothing about it, ask it again unchanged.
 
 ## Process
 
@@ -237,17 +242,20 @@ A cancel (exit 2) ends the loop at once, whatever is still open.
    A question contains `??` or opens with `explain`, `remind`, `describe`, `what is`, `what are`, `how does`,
    `how do` or `clarify` (case-insensitive): answer it in chat, change nothing for it. `replies` answer the
    agent's own notes: act on them as answers, never through this split; an edit a reply asks for goes
-   through steps 2 and 3 like one asked in a note.
+   through steps 2 and 3 like one asked in a note. A `deferred` reply keeps its question open (see the result
+   format above).
 2. Make the edits that are clear, from directives and from replies that ask for one. An edit request too
    ambiguous to make safely gets a `question` card on its line instead; one declined for another reason gets
    a `remark`; neither gets a `change` card.
-3. When there are edits made, clarifying questions or declined edit requests to show, relaunch with `--notes`
-   holding one `change` card per addressed edit request ("updated to ..."), plus those questions and remarks,
+3. When there are edits made, clarifying questions, declined edit requests or deferred questions to show,
+   relaunch with `--notes` holding one `change` card per addressed edit request ("updated to ..."), plus those
+   questions and remarks and each deferred question asked again with any context the file note asked for,
    anchored in the edited document. A deletion says what was removed and sits on a surviving block in the same
    section when that gives useful context, file-level otherwise. Quote the user's note only when it helps
    identify the request.
 4. Otherwise stop: questions answered in chat, replies that need no edit (a pick that settles a decision, an
-   acknowledgement, a request for an explanation, answered in chat) and an empty review all end the loop.
+   acknowledgement, a request for an explanation, answered in chat) and an empty review all end the loop; a
+   `deferred` reply never does.
    Never launch `--notes` with an empty array: with nothing to pin there is no follow-up page.
 
 ## Review a draft before posting
@@ -280,9 +288,10 @@ The left rail shows each block's first source line; hovering a block shows a `+`
 annotated block keeps an amber `✎`. An answered or replied agent card marks the block it is pinned to with
 a `✎` in the card's color, and the amber one wins on a shared block; file-level notes and cards have no
 block to mark. Click a block, code line or its `+` to annotate it; click a note
-to edit or delete it. `j`/`k` move, Page Up/Down and Home/End scroll and move with the view, `Enter` or `a`
-annotates the current block, `f` or `A` opens the file note, `t` (or Contents) opens a heading list for
-markdown with fuzzy search (arrows or Ctrl-n/p move, Enter jumps, Esc closes), `m` (or the Notes button)
+to edit or delete it. `j`/`k` move, Page Up/Down and Home/End scroll and move with the view,
+Left/Right scroll a wide table that holds the current row (a table too wide for the page scrolls in its own box),
+`Enter` or `a` annotates the current block, `f` or `A` opens the file note,
+`t` (or Contents) opens a heading list for markdown with fuzzy search (arrows or Ctrl-n/p move, Enter jumps, Esc closes), `m` (or the Notes button)
 opens the same list for the notes, `n`/`p` jump to the next and previous note, `⌘↵` saves a note, `Esc`
 closes the editor. `s` (or the Hide notes button, left out of a narrow panel) hides the notes and cards, all but
 one with an open editor, leaving the `✎` marks. The same key or button, a jump to a note or card, or a refused
@@ -296,6 +305,14 @@ cancels the same way `Esc` does. Changing the theme reloads the review. Submit f
 With `--inbox`, `r` (or the Room button, once the first message came) opens and closes the room panel, and `Esc`
 closes it before it cancels anything; "re N3" on a message jumps to that note.
 
+On a phone (600 px wide or less with a touch pointer) the header buttons become icon buttons spread evenly across
+the bar, with tap targets at least 44 px square, their names kept as accessible labels, the key hints and the
+header path go, and while Cancel asks "Discard N notes?" or Submit shows "N unanswered" only those two buttons
+show. Submit keeps its place while Cancel asks, so a second tap on Cancel discards. The document rail keeps the
+`+`/`✎` marker without line numbers, and the rendered page scrolls by swipe. A card's option shows its description
+under the label, and the page drops the tint that matches agterm's sidebar. A narrow Mac panel keeps the desktop
+layout.
+
 With agent notes, a click on a card outside its choices (or `Enter` on its focused text) opens the same editor
 as a note (Save, Cancel, Delete, `⌘↵` saves, `Esc` cancels) for a reply or the user's own answer, and a saved
 reply shows in the card; click it to edit. `Enter` on a focused choice opens it too, and `Space` picks; a picked
@@ -306,6 +323,10 @@ Tab, while a plain letter key still reaches the page as its shortcut when no edi
 keyboard back to the page without cancelling, and `⌘↵` is the submit chord. Using a card saves the user's open
 note editor first. The Inbox button (`i`) counts the open questions and lists every card in its kind's color for
 search by text, open questions first, then answered ones (dimmed), remarks and changes, and choosing one opens
-its editor; `u` jumps to the next open question. Every submit path (the button, `q`, `⌘↵`) is refused while a
-question is unanswered: the button shows how many and the first one gets focus. Answered cards count as notes for
-the second-press `⌘↵` and the discard confirm, and a theme change discards them like notes.
+its editor; `u` jumps to the next open question. While a question has no saved answer and no file note is saved,
+Submit is dimmed and carries a red count of the open questions in place of its `⌘↵` hint. The button saves any
+open editor first. A submit attempt (the button, `q` or `⌘↵`) that still finds questions unanswered and no saved
+file note is refused: the page stays open, outlines the unanswered cards, and focuses the first. A saved
+file note lets the page submit with questions open, each returned as a `deferred` reply. Answered cards count as notes for
+the second-press `⌘↵` and the discard confirm, except a card the user has not changed since it opened with its
+`checked` options, and a theme change discards them like notes.

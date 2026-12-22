@@ -11,6 +11,7 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case sessionNew = "session.new"
     case sessionDuplicate = "session.duplicate"
     case sessionClose = "session.close"
+    case sessionCloseChecked = "session.close.checked"
     case sessionTerminate = "session.terminate"
     case sessionUndo = "session.undo"
     case sessionSelect = "session.select"
@@ -32,6 +33,8 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     /// A remote row's pane surfaces released or renewed now (fork only); reads back as the node's `asleep`.
     case sessionSleep = "session.sleep"
     case sessionWake = "session.wake"
+    case sessionSnooze = "session.snooze"
+    case sessionUnsnooze = "session.unsnooze"
     case sessionContext = "session.context"
     case sessionInfo = "session.info"
     case sessionProgress = "session.progress"
@@ -99,6 +102,7 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case sessionOverlayPull = "session.overlay.pull"
     case sessionOverlayCopy = "session.overlay.copy"
     case sessionOverlayText = "session.overlay.text"
+    case sessionOverlayPage = "session.overlay.page"
     case sessionOverlayHide = "session.overlay.hide"
     case sessionOverlayShow = "session.overlay.show"
     case sessionOverlayToggle = "session.overlay.toggle"
@@ -118,6 +122,7 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case sidebarMode = "sidebar.mode"
     case sidebarFlaggedLayout = "sidebar.flagged-layout"
     case sidebarDensity = "sidebar.density"
+    case sidebarWorkspaceWeight = "sidebar.workspace-weight"
     case sidebarExpand = "sidebar.expand"
     case sidebarCollapse = "sidebar.collapse"
     /// Show/hide/toggle the DRAWING of parked rows: bare drives the window's `hideParked` flag,
@@ -133,6 +138,14 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     /// built-in. App-wide and persisted, unlike `mode` (normal mode). See `OverlayRedirectController`.
     case overlayRedirectToggle = "overlay-redirect.toggle"
     case sidebarWidth = "sidebar.width"
+    case sidebarPanelOpen = "sidebar.panel.open"
+    case sidebarPanelClose = "sidebar.panel.close"
+    case sidebarPanelReload = "sidebar.panel.reload"
+    case sidebarPanelCollapse = "sidebar.panel.collapse"
+    case sidebarPanelExpand = "sidebar.panel.expand"
+    case sidebarProjectionSet = "sidebar.projection.set"
+    case sidebarProjectionShow = "sidebar.projection.show"
+    case sidebarProjectionDelete = "sidebar.projection.delete"
     case notify
     case fontInc = "font.inc"
     case fontDec = "font.dec"
@@ -153,6 +166,9 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case windowRemoteOpen = "window.remote.open"
     /// windowRemoteDismiss drops a remote window's marks for actions whose outcome it could not learn.
     case windowRemoteDismiss = "window.remote.dismiss"
+    /// windowRemoteReconnect lets a remote window start new logins again after the SSH agent refused one, and
+    /// connects what waits for one now.
+    case windowRemoteReconnect = "window.remote.reconnect"
     /// sessionDetach hides a remote window's sessions on this Mac and leaves them running on its server; a parent
     /// takes its companions with it. sessionReattach shows a detached one again.
     case sessionDetach = "session.detach"
@@ -160,9 +176,14 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     /// workspaceDetach and workspaceReattach do the same for a remote window's workspace and everything in it.
     case workspaceDetach = "workspace.detach"
     case workspaceReattach = "workspace.reattach"
+    /// sessionReconnect launches a row's stream to its origin now, the way out of the pause a login refused by the
+    /// SSH agent leaves.
+    case sessionReconnect = "session.reconnect"
     case keymapReload = "keymap.reload"
     case keymapList = "keymap.list"
     case keymapRun = "keymap.run"
+    /// keymapRunPane is `keymap.run` in the pane `args.paneID` names, a separate name so an app predating it refuses it.
+    case keymapRunPane = "keymap.run.pane"
     case hooksReload = "hooks.reload"
     case hooksList = "hooks.list"
     case browserClear = "browser.clear"
@@ -184,6 +205,8 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case restoreClear = "restore.clear"
     case version = "version"
     case updateCheck = "update.check"
+    /// remoteList reads `remotes.conf` and marks the entry that is this Mac.
+    case remoteList = "remote.list"
     case restoreCapture = "restore.capture"
     case restoreMode = "restore.mode"
     case zmxList = "zmx.list"
@@ -210,6 +233,8 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     case questionAnswer = "question.answer"
     /// questionPresence is a phone opening or leaving a pane, which keeps that pane's agent questions in its terminal.
     case questionPresence = "question.presence"
+    /// insert types text into the focused field of a page or ask the user is looking at, refusing anything else.
+    case insert = "insert"
     case recentList = "recent.list"
     case recentOpen = "recent.open"
     case recentClear = "recent.clear"
@@ -218,10 +243,8 @@ public enum Command: String, Codable, Sendable, CaseIterable {
     /// sessionOverlayPageServe is a viewer's helper claiming a handed-over page by its single-use token; after an
     /// ok reply the connection carries page channel frames.
     case sessionOverlayPageServe = "session.overlay.page.serve"
-    /// UI-TEST-ONLY: forces the app-level appearance (`light`|`dark` via `args.name`) so an XCUITest can
-    /// simulate a macOS light/dark flip; with NO name it READS the side the last config feed applied, so a
-    /// test can assert the flip drove the reload. Refused outside an XCUITest launch, and EXEMPT from the
-    /// four-point keep-in-sync: no CLI subcommand, absent from the catalog/skill.
+    /// UI-TEST-ONLY: reads the appearance side the last config feed applied. Refused outside an XCUITest
+    /// launch, and EXEMPT from the four-point keep-in-sync: no CLI subcommand, absent from the catalog/skill.
     case debugAppearance = "debug.appearance"
 }
 
@@ -259,6 +282,8 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     public var targets: [String]?
     /// For `session.close`: ask for the undo grace and a `result.undoable` answer.
     public var undoable: Bool?
+    /// Required by `session.close.checked`; an empty array expects no companions.
+    public var expectCompanions: [String]?
     /// Target workspace for `session.new` (the workspace to add to) and `session.move` (the destination).
     /// Resolved by id / unique prefix / `active`, never by name — use `workspaceName` for name targeting.
     /// For `sidebar.parked` it is the SCOPE: id/`active` edits that workspace's revealed exception,
@@ -300,6 +325,9 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     /// For `session.new`: create in the background without selecting or focusing (the CLI's `--no-select`);
     /// omitted/`false` keeps select-and-focus. Read back via the `tree` `active` flag — the new node is not it.
     public var noSelect: Bool?
+    /// noReveal is `session.select`'s `--no-reveal`: no expanding of the folded workspace or parent holding the
+    /// session and no scroll to it. A server predating it ignores it and reveals.
+    public var noReveal: Bool?
     /// Text to inject for `session.type` / `quick.type`; the search needle for `session.search`; the value
     /// for `session.context` mode `set`.
     public var text: String?
@@ -311,6 +339,7 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     /// every row at once would leave a screen of rows that look live and hold nothing),
     /// `sidebar.mode` (`tree|flagged|toggle`), `sidebar.flagged-layout` (`flat|plain|tree|toggle`),
     /// `sidebar.parked` (`show|hide|toggle`), `sidebar.density` (`default|compact|toggle`),
+    /// `sidebar.workspace-weight` (`light|regular|medium|semibold|bold`),
     /// `workspace.focus` (`on|off|toggle|add`),
     /// `workspace.filter`/`workspace.flag`/`window.minimize`/`mode` (`on|off|toggle`),
     /// `session.background` (`image|text|color|clear`), `session.restore` (`set|none|clear` — pin
@@ -326,18 +355,17 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     /// mode-`color` solid background (required, no opacity — it honors the Settings window translucency).
     /// Also `session.overlay.open`'s own background, independent of the session's (nil = the default theme
     /// background, same translucency), `session.hud.open`'s panel background (same rules; `session.hud.update`
-    /// cannot change it — the surface reads it once at creation, so an update IGNORES this field and the live
+    /// cannot change it, so an update ignores this field and the live
     /// panel's color survives into the read-back), and `session.status`'s per-call glyph tint,
-    /// riding the ephemeral indicator so it lasts only to the next `session.status` without a color
+    /// lasting until the next `session.status` without a color
     /// (nil = the Settings color).
     public var color: String?
     /// The `#rrggbb` color of the HUD panel's TEXT for `session.hud.open`/`.update`; nil = the terminal
     /// foreground. Separate from `color` because a HUD sets both halves independently, and unlike `color` an
-    /// UPDATE honors it: it rides the body file's header the helper re-reads, so the live panel recolors in
-    /// place.
+    /// update can change the foreground in place.
     public var textColor: String?
     /// The per-call glyph-SILHOUETTE override for `session.status`: a `StatusShape` raw value
-    /// (`StatusShape.validNamesList`), dispatcher-validated. Rides the ephemeral indicator,
+    /// (`StatusShape.validNamesList`), dispatcher-validated. Rides the indicator,
     /// lasting until the next `session.status` without a shape; nil = the Settings shape, else a circle.
     public var shape: String?
     /// The `background-image-opacity` for `session.background` (image + text), 0...1; nil = ghostty's 1.0.
@@ -509,13 +537,13 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     /// other adds a free-form row after an `ask.open` choice list; the value is its placeholder.
     public var other: String?
     /// Target window whose tree a session/workspace/tree/font command operates on: id / prefix / `active`
-    /// (= frontmost).
+    /// (= frontmost). `session.close.checked` requires a full window UUID.
     public var window: String?
     /// width is window.resize width in points, ask.open width as an integer percent (10...100), or a floating
     /// overlay's content width in points for session.overlay.open/resize.
     public var width: Int?
-    /// height is window.resize height in points, or a floating overlay's content height in points for
-    /// session.overlay.open/resize.
+    /// height is window.resize height in points, a floating overlay's content height in points for
+    /// session.overlay.open/resize, or the requested height of a sidebar panel.
     public var height: Int?
     /// The sidebar divider position in points for `sidebar.width`, clamped server-side to
     /// `AppStore.sidebarWidthMin...sidebarWidthMax`. `Double`, not `width`'s `Int`: the divider drag writes a
@@ -559,12 +587,12 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     /// For `dashboard`, size the cells RELATIVE to the Settings default font size, shrinking as the grid
     /// grows so dense grids stay readable (the CLI's `--auto-size`). Mutually exclusive with `fontSize`.
     public var autoSize: Bool?
-    /// For `dashboard`, populate the grid from the target window's most-recently-used sessions (up to 9,
-    /// fewer if the window has fewer) instead of explicit ids (the CLI's `--mru`). Mutually exclusive with
+    /// mru fills a `dashboard` grid with up to 9 recent terminal sessions in the target window's navigation scope
+    /// instead of explicit ids (the CLI's `--mru`). Mutually exclusive with
     /// `targets`/`close`, composes with the font flags; resolved app-side, which needs the store's recency.
     public var mru: Bool?
-    /// html is the absolute path of the page `session.overlay.open --html` shows instead of running `command`; `cwd`
-    /// is then WebKit's read grant.
+    /// html is the absolute path of the page `session.overlay.open --html` shows instead of running `command`, or the
+    /// page `sidebar.panel.open` shows; `cwd` is then WebKit's read grant.
     public var html: String?
     public var rebased: Bool?
     /// diff is the range a `--rebased` open shows, as typed; the dispatcher parses it.
@@ -576,12 +604,16 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     public var overlay: String?
     /// current makes `session.overlay.reload` reload the page the user navigated to, not the original file.
     public var current: Bool?
+    /// visibleText makes `session.overlay.page` return the page's rendered text instead of its HTML.
+    public var visibleText: Bool?
     /// navigation gives an `--html` or `--url` overlay its toolbar.
     public var navigation: Bool?
     /// url is the web page `session.overlay.open --url` shows instead of running `command`.
     public var url: String?
     /// javascript lets an `--html` or `--url` page run its own scripts (`--js`); off by default.
     public var javascript: Bool?
+    /// allWindows opens a `sidebar.panel.open` page in every window open now, each its own page; exclusive with `window`.
+    public var allWindows: Bool?
     /// acceptFiles hands a `--html --js` page the paths of files dropped or pasted on it (`--accept-files`); on
     /// `session.companion.page.attach` it says the asking Mac shows such a page.
     public var acceptFiles: Bool?
@@ -591,6 +623,8 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     public var persistent: Bool?
     /// browse lets a `--url` page's main frame leave its first origin for any HTTP(S) site (`--browse`).
     public var browse: Bool?
+    /// esc is what a `--url` page's unhandled Esc does, `close` or `hide` (`--esc`).
+    public var esc: String?
     /// image is the absolute path of the picture `session.overlay.open --image` shows instead of running `command`.
     public var image: String?
     /// markdownFile is the absolute path of the markdown file `session.overlay.open --markdown` renders; its
@@ -640,12 +674,20 @@ public struct ControlArgs: Codable, Sendable, Equatable {
     public var viewer: String?
     /// context is an excerpt of the agent's text leading to an `ask.agent` question, shown with it in the phone list.
     public var context: String?
+    /// until is the epoch time a `session.snooze` returns the session at, absolute so every hop keeps one time.
+    public var until: Double?
+    /// wake is a `session.snooze` wake mode by its public name (`never`, `while-blocked`, `on-blocked`).
+    public var wake: String?
+    /// ask is the ask id `insert` types into: a session's `ask.id` or a window's `askPending`.
+    public var ask: String?
+    /// sessions are the session targets `sidebar.projection.set` stores, in any order; empty is a valid set.
+    public var sessions: [String]?
 
     public init(name: String? = nil, cwd: String? = nil, targets: [String]? = nil,
                 workspace: String? = nil, workspaceName: String? = nil,
                 createWorkspace: Bool? = nil, collapsed: Bool? = nil, minimized: Bool? = nil,
                 force: Bool? = nil, host: String? = nil,
-                noSelect: Bool? = nil,
+                noSelect: Bool? = nil, noReveal: Bool? = nil,
                 text: String? = nil, select: Bool? = nil, mode: String? = nil, axis: String? = nil,
                 command: String? = nil, wait: Bool? = nil,
                 sizePercent: Int? = nil, full: Bool? = nil,
@@ -672,15 +714,17 @@ public struct ControlArgs: Codable, Sendable, Equatable {
                 close: Bool? = nil, fontSize: Double? = nil, autoSize: Bool? = nil, mru: Bool? = nil,
                 html: String? = nil, current: Bool? = nil, navigation: Bool? = nil, url: String? = nil,
                 javascript: Bool? = nil, acceptFiles: Bool? = nil, value: String? = nil, page: String? = nil, chromeless: Bool? = nil,
-                persistent: Bool? = nil, attach: String? = nil, browse: Bool? = nil, image: String? = nil, markdownFile: String? = nil, textFile: String? = nil,
+                persistent: Bool? = nil, attach: String? = nil, browse: Bool? = nil, esc: String? = nil, image: String? = nil, markdownFile: String? = nil,
+                textFile: String? = nil,
                 pdf: String? = nil, line: Int? = nil, tail: Int? = nil, followFile: Bool? = nil, rebased: Bool? = nil, diff: String? = nil,
                 olderThanDays: Int? = nil, dryRun: Bool? = nil,
                 workingTree: Bool? = nil, file: String? = nil, project: String? = nil, onClose: String? = nil, overlay: String? = nil,
                 cancelButton: String? = nil, input: String? = nil,
                 placeholder: String? = nil, choices: [ControlAskChoice]? = nil, multiple: Bool? = nil,
-                checked: [String]? = nil, other: String? = nil, undoable: Bool? = nil,
+                checked: [String]? = nil, other: String? = nil, undoable: Bool? = nil, expectCompanions: [String]? = nil,
                 tint: String? = nil, tintOn: [String]? = nil, recipients: [String]? = nil,
-                identity: String? = nil, ack: Bool? = nil, ids: [String]? = nil, parent: String? = nil) {
+                identity: String? = nil, ack: Bool? = nil, ids: [String]? = nil, parent: String? = nil,
+                allWindows: Bool? = nil) {
         self.name = name
         self.cwd = cwd
         self.targets = targets
@@ -694,6 +738,7 @@ public struct ControlArgs: Codable, Sendable, Equatable {
         self.force = force
         self.host = host
         self.noSelect = noSelect
+        self.noReveal = noReveal
         self.text = text
         self.select = select
         self.mode = mode
@@ -777,6 +822,7 @@ public struct ControlArgs: Codable, Sendable, Equatable {
         self.persistent = persistent
         self.attach = attach
         self.browse = browse
+        self.esc = esc
         self.rebased = rebased
         self.diff = diff
         self.olderThanDays = olderThanDays
@@ -801,11 +847,13 @@ public struct ControlArgs: Codable, Sendable, Equatable {
         self.checked = checked
         self.other = other
         self.undoable = undoable
+        self.expectCompanions = expectCompanions
         self.recipients = recipients
         self.identity = identity
         self.ack = ack
         self.ids = ids
         self.parent = parent
+        self.allWindows = allWindows
     }
 }
 
@@ -893,6 +941,8 @@ public struct ControlResult: Codable, Sendable, Equatable {
     public var cursor: ControlCursor?
     /// The stored bookmarks for `session.bookmark.list` (fork only), in insertion order.
     public var bookmarks: [ControlBookmarkNode]?
+    /// document is what an HTML overlay shows, as `session.overlay.page` read it.
+    public var document: ControlPageDocument?
     /// The app serving this socket, for `version`. The same value `tree` carries.
     public var app: AppIdentity?
     /// The build metadata of the bundle on disk, for `version`. Omitted when it cannot be read, which
@@ -960,6 +1010,10 @@ public struct ControlResult: Codable, Sendable, Equatable {
     public var remoteGroup: ControlRemoteGroup?
     /// updates is the Sparkle schedule on `version`, omitted by a build with no update feed.
     public var updates: ControlUpdateStatus?
+    public var remotes: ControlRemoteList?
+    /// insert is `unconfirmed` on an `insert` refusal sent after `insertText:` when delivery could not be
+    /// confirmed: the field may have changed.
+    public var insert: String?
 
     public init(id: String? = nil, tree: ControlTree? = nil, text: String? = nil,
                 windows: [ControlWindowNode]? = nil, exitCode: Int? = nil, count: Int? = nil,
@@ -984,8 +1038,9 @@ public struct ControlResult: Codable, Sendable, Equatable {
                 messageID: String? = nil, delivered: [String]? = nil, rejected: [MessageRejection]? = nil,
                 messages: [BusMessage]? = nil, remaining: Int? = nil, acked: [String]? = nil,
                 remoteGroup: ControlRemoteGroup? = nil, macCatalog: CatalogVersions? = nil,
-                updates: ControlUpdateStatus? = nil) {
+                updates: ControlUpdateStatus? = nil, remotes: ControlRemoteList? = nil) {
         self.updates = updates
+        self.remotes = remotes
         self.macCatalog = macCatalog
         self.messageID = messageID
         self.delivered = delivered

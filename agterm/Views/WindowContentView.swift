@@ -78,6 +78,7 @@ struct WindowContentView: View {
     /// The terminal theme's foreground, used for the chrome text (title bar text + buttons, sidebar bottom
     /// bar) so non-terminal text tracks the theme.
     @State var chromeText: Color = WindowContentView.resolvedChromeText()
+    @State private var sidebarColumnHeight: CGFloat = 0
     @State var splitDividerColor: NSColor = GhosttyApp.shared.splitDividerColor
     /// When true the title bar shows the attention bell.
     @State var attentionButtonEnabled: Bool = WindowContentView.resolvedAttentionButtonEnabled()
@@ -95,6 +96,8 @@ struct WindowContentView: View {
     /// The attention popover's measured row-stack height, 0 until its preference lands; the popover sizes to
     /// it up to a cap so a long cross-window list scrolls instead of running off the screen.
     @State var attentionRowsHeight: Double = 0
+    @State var snoozedPopoverShown = false
+    @State var snoozedRowsHeight: Double = 0
     /// Whether the custom-commands popover (the mouse form of the ⌃⇧O palette) is shown, anchored on its
     /// title-bar button. Non-private so the `+CustomCommands` extension's button/rows can toggle it.
     @State var customCommandsShown = false
@@ -359,7 +362,16 @@ struct WindowContentView: View {
             WorkspaceSidebar(store: store, actions: actions)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .safeAreaInset(edge: .bottom) { bottomBar }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                if let panel = store.sidebarPanel, !store.sidebarPanelReleased {
+                    SidebarPanelView(store: store, panel: panel, maxHeight: sidebarColumnHeight * SidebarPanel.maxShare,
+                                     tint: chromeText)
+                }
+                bottomBar
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarColumnHeight = $0 }
         // sits behind the transparent outline + bottom bar so the column reads as one surface, behind the
         // content (never tints row text) and over the window background (composes with translucency/blur).
         .background(sidebarTintWash)
@@ -448,7 +460,11 @@ struct WindowContentView: View {
     @ViewBuilder private var remoteConnectionLayer: some View {
         if let state = store.catalogState, let host = library.windows.first(where: { $0.id == windowID })?.source?.host {
             VStack(spacing: 6) {
-                if let notice = state.windowNotice(host: host) {
+                if store.catalogPaused, !state.isRefused {
+                    RemoteConnectionStrip(notice: RemoteCatalogMirror.pausedNotice(host: host), symbol: "exclamationmark.icloud",
+                                          action: ("Retry", { actions.retryRemoteWindow(windowID) }),
+                                          chromeText: chromeText, terminalColor: terminalColor)
+                } else if let notice = state.windowNotice(host: host) {
                     RemoteConnectionStrip(notice: notice, symbol: state.isRefused ? "exclamationmark.icloud" : "icloud.slash",
                                           chromeText: chromeText, terminalColor: terminalColor)
                 }
@@ -486,9 +502,12 @@ struct WindowContentView: View {
 
     /// A top-aligned `.overlay` on `detailPane` — NOT inside any session's `sessionDetail`/HSplitView ZStack,
     /// so toggling it can't perturb the split and overrun the NSSplitView into the titlebar. Shown while zoom
-    /// is off and the active session's `searchActive` is set.
+    /// is off and the active session's `searchActive` is set, and out of the way of a page or program covering the
+    /// searched pane, whose own Find takes that corner. It sits at the top right of the searched pane, so it never
+    /// covers the other pane's page; the pane frames are the ones the deck publishes for HUDs.
+    /// The frames are not observed, so a divider drag moves the bar at the next redraw.
     @ViewBuilder private var searchBarLayer: some View {
-        if terminalZoom.target == nil, let session = store.activeSession, session.searchActive {
+        if terminalZoom.target == nil, let session = store.activeSession, session.searchActive, !session.searchSurfaceCovered {
             TerminalSearchBar(
                 needle: Binding(
                     get: { session.searchNeedle },
@@ -501,11 +520,20 @@ struct WindowContentView: View {
                 onClose: { actions.endSearch() },
                 chromeText: chromeText,
                 terminalColor: terminalColor,
-                toolTipsShown: !chromeCovered
+                toolTipsShown: !chromeCovered,
+                takesFocus: !(isFrontmost && palette.mode != nil)
             )
-            .padding(.top, 8)
-            .padding(.trailing, 8)
+            .background(HudClickCover())
+            .padding(.top, 8 + (searchPaneInsets(session)?.top ?? 0))
+            .padding(.trailing, 8 + (searchPaneInsets(session)?.trailing ?? 0))
         }
+    }
+
+    // how far the searched pane's top-right corner sits from the session detail's, nil to use the detail's own corner
+    private func searchPaneInsets(_ session: Session) -> (top: CGFloat, trailing: CGFloat)? {
+        guard let pane = session.searchPane, session.rendersPane(pane), let frame = session.hudPaneFrames[pane].map(CGRect.init),
+              let detail = session.hudPaneFrames.detail else { return nil }
+        return (frame.minY, max(0, CGFloat(detail.width) - frame.maxX))
     }
 
     /// Keeps the primary host stable through lazy surface creation, but remounts it when one live surface
@@ -625,6 +653,8 @@ struct WindowContentView: View {
             dashboardOverlay
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // a window modal is SwiftUI drawn over the deck, which HudLinkClick's event monitor cannot see
+        .background { if chromeCovered { HudClickCover() } }
     }
 
     /// True only for the frontmost window: the palette and switcher are app-global singles on the frontmost
@@ -699,7 +729,7 @@ struct WindowContentView: View {
                 terminalAreaInset: terminalAreaInset,
                 items: pending.items.enumerated().map { index, item in
                     let indicator = item.indicator
-                    return PaletteItem(id: item.id, title: item.label, subtitle: item.subtitle,
+                    return PaletteItem(id: item.id, title: item.label, subtitle: item.subtitle, search: item.search,
                                        indicator: { indicator },
                                        run: {
                         pick.resolve(ControlPickResult(
@@ -717,7 +747,11 @@ struct WindowContentView: View {
                 onCustom: { query in
                     pick.resolve(ControlPickResult(result: .custom, query: query))
                 },
-                onDismiss: { pick.cancel() }
+                onDismiss: {
+                    // resolving a row can mount a queued pick in the slot before the palette dismisses
+                    guard pick.pending?.id == pending.id else { return }
+                    pick.cancel()
+                }
             )
             .id(pending.id)
         }
@@ -823,32 +857,18 @@ struct WindowContentView: View {
             }
 
             if shows(.newSession) {
-                Menu {
-                    Button("New Session") {
-                        if let workspace = store.currentWorkspaceID { actions.newSessionFromButton(workspaceID: workspace, in: store) }
-                    }
-                    .disabled(RemoteCreatePending.shared.contains(windowID))
-                    if newSessionHost != nil {
-                        Button("New Local Session") {
-                            if let workspace = store.currentWorkspaceID { actions.newLocalSession(workspaceID: workspace, in: store) }
-                        }
-                    }
-                    Button("Open Directory…") { actions.openDirectory() }
-                        .disabled(store.isRemoteWindow)
-                } label: {
-                    Image(systemName: InterfaceElement.newSession.symbolName!)
-                        .frame(width: 24, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                // a borderless Menu ignores foregroundStyle on its glyph but follows the accent tint.
-                .tint(chromeText)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .disabled(store.serverActionsBlocked)
-                .toolTip(newSessionHost.map { "New Session on \($0)" } ?? helpHint("New Session", .newSession), isShown: tipsShown)
-                .accessibilityLabel("Add session")
-                .accessibilityIdentifier("add-session")
+                FooterAddSessionButton(tint: NSColor(chromeText), openDirectoryEnabled: !store.isRemoteWindow,
+                                       newSessionEnabled: !RemoteCreatePending.shared.contains(windowID),
+                                       newSession: {
+                                           if let workspace = store.currentWorkspaceID { actions.newSessionFromButton(workspaceID: workspace, in: store) }
+                                       },
+                                       newLocalSession: newSessionHost == nil ? nil : {
+                                           if let workspace = store.currentWorkspaceID { actions.newLocalSession(workspaceID: workspace, in: store) }
+                                       },
+                                       openDirectory: { actions.openDirectory() })
+                    .frame(width: 24, height: 22)
+                    .disabled(store.serverActionsBlocked)
+                    .toolTip(newSessionHost.map { "New Session on \($0)" } ?? helpHint("New Session", .newSession), isShown: tipsShown)
             }
 
             Spacer()
@@ -889,10 +909,10 @@ struct WindowContentView: View {
                 }
                 .buttonStyle(.borderless)
                 // disable entering an empty flagged view (tree mode + no flags); stays enabled in flagged
-                // mode so the button can always switch back to the tree. Hand-muted, like the filter above.
-                .disabled(store.sidebarMode == .tree && store.flaggedSessions.isEmpty)
-                .opacity(store.sidebarMode == .tree && store.flaggedSessions.isEmpty ? 0.35 : 1)
-                .toolTip(helpHint(store.sidebarMode == .flagged ? "Show all sessions" : "Show flagged sessions", .toggleFlaggedView),
+                // mode and a projection so the button can always switch back to the tree. Hand-muted, like the filter above.
+                .disabled(store.showsOrdinaryTree && store.flaggedSessions.isEmpty)
+                .opacity(store.showsOrdinaryTree && store.flaggedSessions.isEmpty ? 0.35 : 1)
+                .toolTip(helpHint(store.showsOrdinaryTree ? "Show flagged sessions" : "Show all sessions", .toggleFlaggedView),
                          isShown: tipsShown)
                 .accessibilityLabel("Toggle Flagged View")
                 .accessibilityIdentifier("flagged-view-toggle")

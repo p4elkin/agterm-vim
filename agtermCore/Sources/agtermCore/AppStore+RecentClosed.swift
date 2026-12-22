@@ -2,16 +2,20 @@ import Foundation
 
 extension AppStore {
     @discardableResult
-    public func restoreRecentClosed(_ item: RecentClosedItem) -> Bool {
-        restoreRecentClosed(item, occupiedElsewhere: []).restored
+    public func restoreRecentClosed(_ item: RecentClosedItem, recordsHistory: Bool = true) -> Bool {
+        restoreRecentClosed(item, occupiedElsewhere: [], recordsHistory: recordsHistory).restored
     }
 
     /// Restore `item` into this store, treating `occupiedElsewhere` as session ids another open window
     /// already holds: they are never rebuilt here, because a second object under one id makes every
     /// id-keyed lookup answer with whichever window sorts first.
     @discardableResult
-    func restoreRecentClosed(_ item: RecentClosedItem,
-                             occupiedElsewhere: Set<UUID>) -> RecentClosedRestore {
+    func restoreRecentClosed(_ item: RecentClosedItem, occupiedElsewhere: Set<UUID>,
+                             recordsHistory: Bool = true) -> RecentClosedRestore {
+        recordingVisit(recordsHistory) { restoreRecentClosedUnrecorded(item, occupiedElsewhere: occupiedElsewhere) }
+    }
+
+    private func restoreRecentClosedUnrecorded(_ item: RecentClosedItem, occupiedElsewhere: Set<UUID>) -> RecentClosedRestore {
         switch item.kind {
         case .session:
             guard let recent = item.session else { return .failed }
@@ -38,20 +42,24 @@ extension AppStore {
                 workspaces.insert(rebuiltWorkspaceShell(id: recent.workspaceID, name: recent.workspaceName), at: insertAt)
                 index = insertAt
             }
-            let session = session(from: recent.snapshot)
+            let session = reopenedSession(from: recent.snapshot)
             session.parentID = parentID
             let insertAt = insertionIndex(for: session, near: recent.sessionIndex, in: workspaces[index].sessions)
             workspaces[index].sessions.insert(session, at: insertAt)
             emitSessionCreated(session, workspace: workspaces[index].id)
+            var companions: [Session] = []
             for snapshot in recent.companions ?? [] where self.session(withID: snapshot.id) == nil && !occupiedElsewhere.contains(snapshot.id) {
-                let companion = self.session(from: snapshot)
+                let companion = reopenedSession(from: snapshot)
                 let sessions = workspaces[index].sessions
                 guard let parent = sessions.firstIndex(where: { $0.id == session.id }) else { break }
                 workspaces[index].sessions.insert(companion, at: Self.groupEnd(from: parent, in: sessions))
-                emitSessionCreated(companion, workspace: workspaces[index].id)
+                companions.append(companion)
             }
+            placeReopenedCompanions(inWorkspace: index)
+            emitReopenedSessionsCreated(companions)
             openRestoredPages([recent.snapshot] + (recent.companions ?? []))
             appendFlaggedArrivals()
+            wakeForOpen(session.id)
             selectedSessionID = session.id
             replaceSidebarSelection(with: selectedSessionID)
             disableFocusIfSelectionOutsideSet(selectedSessionID)
@@ -64,6 +72,7 @@ extension AppStore {
                 return workspaceRestoreOutcome(recent, occupiedElsewhere: occupiedElsewhere)
             }
             var workspace = workspace(from: recent.snapshot)
+            workspace.sessions.forEach { $0.snooze = nil }
             // a session of this snapshot may have been moved into another workspace that is itself pending
             // a close, or into another WINDOW. its original object is alive there, so rebuild everything
             // except it.
@@ -73,8 +82,10 @@ extension AppStore {
             workspace.sessions.removeAll { taken.contains($0.id) }
             // persistent Open Recent appends, like most editors' recent-project flow: a reopen brings the
             // workspace back without reshuffling current workspaces.
-            workspaces.insert(workspace, at: namedEndIndex)
-            for session in workspace.sessions { emitSessionCreated(session, workspace: workspace.id) }
+            let index = namedEndIndex
+            workspaces.insert(workspace, at: index)
+            placeReopenedCompanions(inWorkspace: index)
+            emitReopenedSessionsCreated(workspace.sessions)
             openRestoredPages(recent.snapshot.sessions)
             appendFlaggedArrivals()
             if workspace.sessions.isEmpty { scheduleTreeChanged() }
@@ -87,7 +98,7 @@ extension AppStore {
             // fallback. the undo path keeps the selection for the same reason.
             let restoredSelection = recent.selectedSessionID.flatMap { sessionID in
                 workspace.sessions.contains { $0.id == sessionID } ? sessionID : nil
-            } ?? workspace.sessions.first?.id
+            } ?? workspaces[index].sessions.first?.id
             if let restoredSelection {
                 selectedSessionID = restoredSelection
                 replaceSidebarSelection(with: restoredSelection)
@@ -96,6 +107,50 @@ extension AppStore {
             }
             save()
             return workspaceRestoreOutcome(recent, occupiedElsewhere: occupiedElsewhere)
+        }
+    }
+
+    // a reopen inside the undo grace returns the entry's members unsnoozed, as a rebuild from the snapshot does; plain
+    // Undo keeps every snooze but its target's
+    private func clearReopenedSnoozes(_ ids: Set<UUID>) {
+        let reopened = workspaces.flatMap(\.sessions).filter { ids.contains($0.id) && $0.snooze != nil }
+        guard !reopened.isEmpty else { return }
+        let held = snoozeHeldIDs()
+        reopened.forEach { $0.snooze = nil }
+        snoozeChanged(since: held)
+    }
+
+    // a reopen returns a session unsnoozed; `session(from:)` keeps the snooze because restore shares it
+    private func reopenedSession(from snapshot: SessionSnapshot) -> Session {
+        let session = session(from: snapshot)
+        session.snooze = nil
+        return session
+    }
+
+    // links resolve against the live tree before the regroup, which would otherwise drop one naming a parent
+    // outside this workspace; a lone reopened companion joins its parent the same way
+    private func placeReopenedCompanions(inWorkspace index: Int) {
+        for session in workspaces[index].sessions {
+            guard let recorded = session.parentID else { continue }
+            let root = groupRoot(of: recorded)
+            guard let parent = location(ofSession: root),
+                  workspaces[parent.workspaceIndex].sessions[parent.sessionIndex].parentID == nil else {
+                session.parentID = nil
+                continue
+            }
+            session.parentID = root
+            guard parent.workspaceIndex != index else { continue }
+            workspaces[index].sessions.removeAll { $0 === session }
+            let sessions = workspaces[parent.workspaceIndex].sessions
+            workspaces[parent.workspaceIndex].sessions.insert(session, at: Self.groupEnd(from: parent.sessionIndex, in: sessions))
+        }
+        workspaces[index].sessions = Self.regroupedCompanions(workspaces[index].sessions)
+    }
+
+    private func emitReopenedSessionsCreated(_ sessions: [Session]) {
+        for session in sessions {
+            guard let location = location(ofSession: session.id) else { continue }
+            emitSessionCreated(session, workspace: workspaces[location.workspaceIndex].id)
         }
     }
 
@@ -112,10 +167,13 @@ extension AppStore {
 
     private func restoreOrSelectExistingRecentSession(_ recent: RecentClosedSession) -> Bool {
         if let pendingID = pendingCloseID(containingSessionID: recent.snapshot.id) {
-            return undoPendingClose(pendingID, selecting: recent.snapshot.id)
+            let members = pendingHeldSessionIDs().intersection([recent.snapshot.id] + (recent.companions ?? []).map(\.id))
+            let restored = undoPendingClose(pendingID, selecting: recent.snapshot.id, recordsHistory: false)
+            clearReopenedSnoozes(members)
+            return restored
         }
         guard session(withID: recent.snapshot.id) != nil else { return false }
-        selectSession(recent.snapshot.id)
+        openSession(recent.snapshot.id, recordsHistory: false)
         return true
     }
 
@@ -128,9 +186,11 @@ extension AppStore {
         // live original — two objects under one id, the original's surfaces torn down at grace expiry. each
         // undo drops its own record, so the loop drains them; and falling through matters, since returning an
         // undo's result would report success while the caller deletes the entry holding the unrestored sessions.
+        let members = pendingHeldSessionIDs().intersection(sessionIDs)
         while let pendingID = pendingCloseID(forWorkspaceID: recent.snapshot.id, sessionIDs: sessionIDs) {
-            undoPendingClose(pendingID)
+            undoPendingClose(pendingID, recordsHistory: false)
         }
+        clearReopenedSnoozes(members)
         if let index = workspaces.firstIndex(where: { $0.id == recent.snapshot.id }) {
             // reopening a session first rebuilds this workspace as a shell holding only that session, so
             // selecting without merging would drop the snapshot's other sessions — their only copy — while the
@@ -139,16 +199,17 @@ extension AppStore {
             let taken = Set(workspaces.flatMap(\.sessions).map(\.id))
                 .union(pendingHeldSessionIDs())
                 .union(occupiedElsewhere)
-            let missing = recent.snapshot.sessions.filter { !taken.contains($0.id) }.map { session(from: $0) }
+            let missing = recent.snapshot.sessions.filter { !taken.contains($0.id) }.map { reopenedSession(from: $0) }
             workspaces[index].sessions.append(contentsOf: missing)
-            for session in missing { emitSessionCreated(session, workspace: workspaces[index].id) }
+            placeReopenedCompanions(inWorkspace: index)
+            emitReopenedSessionsCreated(missing)
             openRestoredPages(recent.snapshot.sessions)
             appendFlaggedArrivals()
             if recent.focusMember == true { markFocusMember(workspaces[index].id) } // before the reselect, as above
             let target = recent.selectedSessionID.flatMap { id in
-                workspaces[index].sessions.contains { $0.id == id } ? id : nil
+                (workspaces[index].sessions + missing).contains { $0.id == id } ? id : nil
             } ?? workspaces[index].sessions.first?.id
-            if let target { selectSession(target) }
+            if let target { openSession(target, recordsHistory: false) }
             save()
             return true
         }
@@ -160,7 +221,7 @@ extension AppStore {
         // the rebuild path runs and restores the remainder.
         guard sessionIDs.allSatisfy({ placed.contains($0) }) else { return false }
         if let existingSession = workspaces.flatMap(\.sessions).first(where: { sessionIDs.contains($0.id) }) {
-            selectSession(existingSession.id)
+            openSession(existingSession.id, recordsHistory: false)
             return true
         }
         return false
@@ -242,6 +303,11 @@ extension AppStore {
                                    companions companionSnapshots: [SessionSnapshot] = []) -> UUID? {
         guard let recentClosedStore, session.isPersistable else { return nil }
         let root = rootWorkspace?.id == workspaceID
+        // a reopened entry never replays a captured command, so the record does not keep one
+        var snapshot = sessionSnapshot(session)
+        snapshot.dropCapturedCommands()
+        var companionSnapshots = companionSnapshots
+        for index in companionSnapshots.indices { companionSnapshots[index].dropCapturedCommands() }
         recentClosedStore.record(RecentClosedItem(
             id: id,
             kind: .session,
@@ -251,7 +317,7 @@ extension AppStore {
                                          workspaceName: workspaceName,
                                          workspaceIndex: workspaceIndex,
                                          sessionIndex: sessionIndex,
-                                         snapshot: sessionSnapshot(session),
+                                         snapshot: snapshot,
                                          companions: companionSnapshots.isEmpty ? nil : companionSnapshots,
                                          root: root ? true : nil),
             window: recentClosedWindow
@@ -274,7 +340,8 @@ extension AppStore {
         }
         // count and selection describe what Reopen will restore, so both follow the filtered snapshot:
         // remote sessions are not in it, and a selection pointing at one would restore nothing
-        let snapshot = workspaceSnapshot(workspace)
+        var snapshot = workspaceSnapshot(workspace)
+        for index in snapshot.sessions.indices { snapshot.sessions[index].dropCapturedCommands() }
         let sessionCount = snapshot.sessions.count
         let restorable = selectedSessionID.flatMap { id in snapshot.sessions.contains { $0.id == id } ? id : nil }
         recentClosedStore.record(RecentClosedItem(
