@@ -138,7 +138,9 @@ final class RemoteRowBookTests {
         let session = try row(in: store, origin: origin())
         store.setRemoteConnection(.connected, forSession: session.id)
         if waitingAtSave { store.applyRemoteSnapshotStatus(blocked, forSession: session.id) }
-        #expect(store.snooze([session.id], until: Date().addingTimeInterval(3600), mode: .onBlocked))
+        // whole seconds survive the epoch round trip exactly
+        let until = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 + 3600).rounded())
+        #expect(store.snooze([session.id], until: until, mode: .onBlocked))
         let record = try #require(RemoteRowBook.Record(session: session, windowID: window.id, workspaceID: workspace, position: 0))
         let book = RemoteRowBook(directory: directory)
         try book.save([record])
