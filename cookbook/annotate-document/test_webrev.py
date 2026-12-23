@@ -1023,7 +1023,7 @@ class TestLocalImages(unittest.TestCase):
     def test_markdown_images_travel_beside_an_unchanged_source(self) -> None:
         src = (f"![one](a.png) [![two](b(1).png \"t\")](https://x/y)\n\n![three]({self.dir}/other%20shots/c%20d.jpg)\n\n"
                "![four][ref] ![five](<other shots/c d.jpg>) ![web](https://x/a.png) ![gone](gone.png)\n\n"
-               "[ref]: ./a.png\n[docs]: guide.md\n")
+               "- [ref]: ./a.png\n\n[docs]: guide.md\n[api]: https://[your-host]/v1\n")
         data, err = self.built("doc.md", src)
         self.assertEqual(data["source"], src)
         self.assertEqual(data["images"], {

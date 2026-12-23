@@ -73,12 +73,13 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".webp": "image/webp", ".avif": "image/avif", ".svg": "image/svg+xml"}
 # the image bytes one page embeds, all together, the same bound as agterm's own markdown page
 IMAGE_BUDGET = 32 * 1024 * 1024
+URL_TAIL = re.compile(r"[?#]")
 URL_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.IGNORECASE)
 # an image's address and a reference definition's, as markdown-it reads them: in <>, or up to a space with balanced ()
 MD_ADDRESS = r"(?:<([^<>\n]*)>|((?:\\[^\x00-\x20]|\((?:\\[^\x00-\x20]|[^\x00-\x20()\\])*\)|[^\x00-\x20()\\])+))"
 MD_IMAGE = re.compile(r"!\[(?:\\.|\[(?:\\.|[^\[\]\\])*\]|[^\[\]\\])*\]\([ \t\n]*" + MD_ADDRESS, re.DOTALL)
-MD_DEFINITION = re.compile(r"^[ \t>]*\[(?:\\.|[^\[\]\\])+\]:[ \t\n]*" + MD_ADDRESS, re.MULTILINE)
-MD_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+MD_DEFINITION = re.compile(r"^(?:[ \t>]|[-+*][ \t]|\d+[.)][ \t])*\[(?:\\.|[^\[\]\\])+\]:[ \t\n]*" + MD_ADDRESS, re.MULTILINE)
+MD_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])|&#?\w+;")
 STYLES = ("", "terminal")
 NOTE_KINDS = ("question", "remark", "change")
 NOTE_KEYS = {"kind", "text", "lines", "options", "multi"}
@@ -268,14 +269,13 @@ class LocalImages:
 
     def uri(self, address: str) -> str | None:
         """Return the image at address, None for a web one and for one it reports as not shown."""
-        address = address.strip()
-        if address.lower().startswith("file:"):
-            address = urlsplit(address).path
-        elif not address or URL_SCHEME.match(address):
+        local = address.lower().startswith("file:")
+        if not address or URL_SCHEME.match(address) and not local:
             return None
-        name = unquote(re.split(r"[?#]", address, maxsplit=1)[0])
-        path = self.folder / name
+        name = address
         try:
+            name = unquote(urlsplit(address).path if local else URL_TAIL.split(address, maxsplit=1)[0])
+            path = self.folder / name
             return f"data:{self.mime(path)};base64,{base64.b64encode(self.read(path)).decode('ascii')}"
         except (OSError, ValueError) as e:
             reason = e.strerror if isinstance(e, OSError) else e
@@ -307,9 +307,15 @@ def markdown_images(source: str, images: LocalImages) -> dict[str, str]:
     found = [m.group(1) or m.group(2) or "" for m in MD_IMAGE.finditer(source)]
     # a definition can serve a plain link, so only one that names an image counts
     defined = [m.group(1) or m.group(2) or "" for m in MD_DEFINITION.finditer(source)]
-    found += [a for a in defined if Path(urlsplit(a).path).suffix.lower() in IMAGE_TYPES]
-    addresses = dict.fromkeys(html.unescape(MD_ESCAPE.sub(r"\1", a)) for a in found)
-    return {unquote(a): uri for a in addresses if (uri := images.uri(a))}
+    found += [a for a in defined if Path(URL_TAIL.split(a, maxsplit=1)[0]).suffix.lower() in IMAGE_TYPES]
+    addresses = dict.fromkeys(MD_ESCAPE.sub(lambda m: m.group(1) or html.unescape(m.group()), a).strip() for a in found)
+    embedded = {}
+    for address in addresses:
+        if address.lower().startswith("file:"):
+            print(f"webrev: image {address} is not shown: markdown takes a path, not a file: address", file=sys.stderr)
+        elif uri := images.uri(address):
+            embedded[unquote(address)] = uri
+    return embedded
 
 
 class PageParser(HTMLParser):
@@ -568,7 +574,7 @@ class HtmlAnchors(PageParser):
             first.setdefault(name, value or "")
         # the CSP blocks a srcset of files or web images, and the browser would still prefer it to src
         out = ' srcset=""' if first.get("srcset") and "data:" not in first["srcset"].lower() else ""
-        uri = self.images.uri(first.get("src", "")) if tag == "img" else None
+        uri = self.images.uri(first.get("src", "").strip()) if tag == "img" else None
         return out + (f' src="{uri}"' if uri else "")
 
     def start(self, tag: str, attrs: list[tuple[str, str | None]]) -> int | None:

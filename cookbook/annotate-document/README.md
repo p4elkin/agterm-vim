@@ -132,7 +132,7 @@ A page in a session shared with another Mac can open on the other Mac. If the re
 
 When `AGTERM_WINDOW_ID` is missing or stale, `tree` can miss the session, and then `--fit` does not correct its size for the zoom and a lost blocked status is not restored. The review itself works.
 
-A local image in a markdown document or a `--render` page is embedded when the page is built, from a path relative to the document or an absolute one: png, jpg, gif, webp, avif and svg, 32 MiB together. One that cannot be shown is named on stderr. A click on an image opens a note for its line in markdown, for the image itself with `--render`; a note cannot mark part of an image. `--fit` counts an image as one line of text.
+A local image in a markdown document or a `--render` page is embedded when the page is built, from a path relative to the document or an absolute one: png, jpg, gif, webp, avif and svg, 32 MiB together, each copy counted. One that cannot be shown is named on stderr. A click on an image opens a note for its line in markdown, for the image itself with `--render`; a note cannot mark part of an image. `--fit` counts an image as one line of text.
 
 Web images in a markdown document load from the network. An `<img>` tag in markdown stays text, and a markdown image with a `file:` address is not shown.
 

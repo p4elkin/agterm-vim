@@ -149,7 +149,7 @@ To have screenshots or mockups reviewed, name them in a markdown document (`![lo
 embeds png, jpg, gif, webp, avif and svg files, 32 MiB together. In markdown write a path with spaces as
 `![login](<my shots/login.png>)`, and never as an `<img>` tag or a `file:` address. Put each image in a paragraph of its
 own, so a note on it carries that line alone. An image that cannot be shown is named on stderr: fix its path and reopen
-the page. A note is about the whole image; the text says which part.
+the page, unless it is only an example in a code block. A note is about the whole image; the text says which part.
 
 ## Rendered HTML review
 
