@@ -141,6 +141,8 @@ Read `patches/ghostty/README.md` before touching either; when the pin moves, `gi
 
 - **Diagrams in webrev** — `annotate-document` draws a `mermaid` fence as a diagram, inlining Mermaid only when
   one is present; an unparsable one shows source and error. Detail in `cookbook/annotate-document/README.md`.
+- **Local images in webrev** — `webrev.py` embeds the local images a markdown or `--render` page names as `data:` URIs,
+  32 MiB together. Limits in `cookbook/annotate-document/README.md`.
 - **webrev live review** — `annotate-document`'s `--note-kinds` gives each note an id (`N1`, never reused) and a kind,
   Comment or Ask, as a `<!-- webrev N3 ask -->` first body line; `--on-send CMD` adds Send, which hands agterm the
   notes so far through `session overlay send` while the page stays open, and the waiter pipes each new send to CMD.

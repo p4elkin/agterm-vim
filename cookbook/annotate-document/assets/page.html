@@ -131,6 +131,15 @@
       body = '\n'.repeat(fm[0].split('\n').length - 1) + data.source.slice(fm[0].length);
     }
     const tokens = md.parse(body, {});
+    // webrev.py keys the local images by decoded address, and markdown-it hands an address over percent-encoded
+    const images = new Map(Object.entries(data.images));
+    const decoded = (src) => { try { return decodeURIComponent(src); } catch { return src; } };
+    for (const t of tokens) {
+      for (const c of t.children || []) {
+        const uri = c.type === 'image' && images.get(decoded(c.attrGet('src')));
+        if (uri) c.attrSet('src', uri);
+      }
+    }
     for (const t of tokens) {
       if (!t.map || !['paragraph_open', 'heading_open', 'tr_open', 'hr'].includes(t.type)) continue;
       let le = t.map[1];
