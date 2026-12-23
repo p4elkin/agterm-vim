@@ -24,6 +24,7 @@ empty when none), 3 closed without Submit with a draft (stdout holds it, in the 
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import html
 import json
@@ -41,6 +42,7 @@ from dataclasses import asdict, dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import NoReturn
+from urllib.parse import unquote, urlsplit
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 MARKDOWN_IT = ASSETS / "markdown-it-14.1.0.min.js"
@@ -67,6 +69,16 @@ LOSSY_REMOVAL = ("removing a tag that would load past the preview's CSP would dr
                  "review it without --render")
 CSP_META = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; '
             'img-src data:; font-src data:">')
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp", ".avif": "image/avif", ".svg": "image/svg+xml"}
+# the image bytes one page embeds, all together, the same bound as agterm's own markdown page
+IMAGE_BUDGET = 32 * 1024 * 1024
+URL_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.IGNORECASE)
+# an image's address and a reference definition's, as markdown-it reads them: in <>, or up to a space with balanced ()
+MD_ADDRESS = r"(?:<([^<>\n]*)>|((?:\\[^\x00-\x20]|\((?:\\[^\x00-\x20]|[^\x00-\x20()\\])*\)|[^\x00-\x20()\\])+))"
+MD_IMAGE = re.compile(r"!\[(?:\\.|\[(?:\\.|[^\[\]\\])*\]|[^\[\]\\])*\]\([ \t\n]*" + MD_ADDRESS, re.DOTALL)
+MD_DEFINITION = re.compile(r"^[ \t>]*\[(?:\\.|[^\[\]\\])+\]:[ \t\n]*" + MD_ADDRESS, re.MULTILINE)
+MD_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
 STYLES = ("", "terminal")
 NOTE_KINDS = ("question", "remark", "change")
 NOTE_KEYS = {"kind", "text", "lines", "options", "multi"}
@@ -127,6 +139,8 @@ class PageData:
     kind: str
     source: str
     nonce: str
+    # each local image as a data URI, by its percent-decoded address in the document
+    images: dict[str, str] = field(default_factory=dict)
     sidebar_shift: float = 0.0
     title: str = ""
     style: str = ""
@@ -245,6 +259,59 @@ def doc_kind(file: Path) -> str:
     return "markdown" if file.suffix.lower() in MARKDOWN_EXT else "text"
 
 
+class LocalImages:
+    """LocalImages turns the local images one document names into data URIs, since its page can read no file."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.left = IMAGE_BUDGET
+
+    def uri(self, address: str) -> str | None:
+        """Return the image at address, None for a web one and for one it reports as not shown."""
+        address = address.strip()
+        if address.lower().startswith("file:"):
+            address = urlsplit(address).path
+        elif not address or URL_SCHEME.match(address):
+            return None
+        name = unquote(re.split(r"[?#]", address, maxsplit=1)[0])
+        path = self.folder / name
+        try:
+            return f"data:{self.mime(path)};base64,{base64.b64encode(self.read(path)).decode('ascii')}"
+        except (OSError, ValueError) as e:
+            reason = e.strerror if isinstance(e, OSError) else e
+            print(f"webrev: image {name} is not shown: {reason}", file=sys.stderr)
+            return None
+
+    @staticmethod
+    def mime(path: Path) -> str:
+        if path.suffix.lower() not in IMAGE_TYPES:
+            raise ValueError("not an image type the page shows")
+        return IMAGE_TYPES[path.suffix.lower()]
+
+    def read(self, path: Path) -> bytes:
+        # a device or a pipe can block or never end
+        if not path.is_file():
+            raise ValueError("no such file")
+        if path.stat().st_size > self.left:
+            raise ValueError(f"the page's images are over {IMAGE_BUDGET >> 20} MiB")
+        data = path.read_bytes()
+        self.left -= len(data)
+        return data
+
+
+def markdown_images(source: str, images: LocalImages) -> dict[str, str]:
+    """Return the data URIs of the local images source names, by percent-decoded address.
+
+    An address in a code block matches too; it only embeds an image nothing shows.
+    """
+    found = [m.group(1) or m.group(2) or "" for m in MD_IMAGE.finditer(source)]
+    # a definition can serve a plain link, so only one that names an image counts
+    defined = [m.group(1) or m.group(2) or "" for m in MD_DEFINITION.finditer(source)]
+    found += [a for a in defined if Path(urlsplit(a).path).suffix.lower() in IMAGE_TYPES]
+    addresses = dict.fromkeys(html.unescape(MD_ESCAPE.sub(r"\1", a)) for a in found)
+    return {unquote(a): uri for a in addresses if (uri := images.uri(a))}
+
+
 class PageParser(HTMLParser):
     """PageParser holds the tokenizer settings the stamper and the check of its removals share."""
 
@@ -301,9 +368,10 @@ class HtmlAnchors(PageParser):
     The end line it records is only a candidate: the page keeps it when the browser's own tree agrees.
     """
 
-    def __init__(self, source: str, nonce: str) -> None:
+    def __init__(self, source: str, nonce: str, images: LocalImages | None = None) -> None:
         super().__init__(self.neutralize(source))
         self.nonce = nonce
+        self.images = images
         # each edit is (offset, text inserted there)
         self.edits: list[tuple[int, str]] = []
         self.anchors: list[Anchor] = []
@@ -482,22 +550,35 @@ class HtmlAnchors(PageParser):
         return i == end
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        anchor = self.start(tag)
+        anchor = self.start(tag, attrs)
         if tag not in VOID_TAGS:
             self.open.append((tag, anchor))
             self.open_count[tag] = self.open_count.get(tag, 0) + 1
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # the default calls handle_endtag, so <div/> would close an open div the browser keeps open
-        self.start(tag)
+        self.start(tag, attrs)
 
-    def start(self, tag: str) -> int | None:
+    def image_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
+        """Return the attributes that show a local image; the browser keeps the first of duplicated ones."""
+        if self.images is None or tag not in {"img", "source"}:
+            return ""
+        first: dict[str, str] = {}
+        for name, value in attrs:
+            first.setdefault(name, value or "")
+        # the CSP blocks a srcset of files or web images, and the browser would still prefer it to src
+        out = ' srcset=""' if first.get("srcset") and "data:" not in first["srcset"].lower() else ""
+        uri = self.images.uri(first.get("src", "")) if tag == "img" else None
+        return out + (f' src="{uri}"' if uri else "")
+
+    def start(self, tag: str, attrs: list[tuple[str, str | None]]) -> int | None:
         """Stamp one start tag and return its anchor's index, None for a template and what it holds."""
         # a browser keeps a template's content out of the page's tree
         if tag == "template" or self.open_count.get("template"):
             return None
         text, line = self.get_starttag_text() or "", self.getpos()[0]
-        self.edits.append((self.position() + 1 + len(tag), f' data-webrev-a="{len(self.anchors)}"'))
+        self.edits.append((self.position() + 1 + len(tag), f' data-webrev-a="{len(self.anchors)}"'
+                           + self.image_attrs(tag, attrs)))
         self.anchors.append(Anchor(line, line + text.count("\n")))
         return len(self.anchors) - 1
 
@@ -605,8 +686,9 @@ def render(file: Path, out: Path, title: str = "", notes: Path | None = None, *,
     source = file.read_text(encoding="utf-8")
     agent_notes = load_notes(notes, source) if notes else []
     kind = doc_kind(file)
-    data = PageData(display_path(file), kind, source, uuid.uuid4().hex, sidebar_shift(agterm_settings()), title, page_style(),
-                    agent_notes, note_kinds, send, inbox)
+    images = markdown_images(source, LocalImages(file.parent)) if kind == "markdown" else {}
+    data = PageData(display_path(file), kind, source, uuid.uuid4().hex, images, sidebar_shift(agterm_settings()), title,
+                    page_style(), agent_notes, note_kinds, send, inbox)
     out.write_text(build_page(data), encoding="utf-8")
 
 
@@ -618,7 +700,7 @@ def render_html(file: Path, out: Path, title: str = "", notes: Path | None = Non
     source = file.read_text(encoding="utf-8")
     agent_notes = load_notes(notes, source) if notes else []
     nonce = uuid.uuid4().hex
-    stamped, anchors = HtmlAnchors(source, nonce).stamp()
+    stamped, anchors = HtmlAnchors(source, nonce, LocalImages(file.parent)).stamp()
     data = RenderPageData(display_path(file), stamped, anchors, nonce, sidebar_shift(agterm_settings()), title,
                           page_style(), agent_notes, note_kinds, send, inbox)
     out.write_text(fill_template(RENDER_TEMPLATE, title or file.name, data.style, data), encoding="utf-8")

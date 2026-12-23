@@ -24,6 +24,8 @@ publishes an empty body with only a warning on stderr.
 
 - The `annotate-document` (webrev) recipe draws a `mermaid` code block as a diagram in the theme's colors.
   A note on the diagram carries its source lines.
+- webrev (`annotate-document`) shows the local images a markdown document or a `--render` page names, by relative or
+  absolute path, and a click on one opens a note. Before, only web and `data:` images showed.
 - A webrev page opened from a headless Linux session now submits and cancels: the server records the answer
   and the page closes itself. Before, its Submit and Cancel buttons did nothing there.
 - `session overlay open COMMAND --respawn` on a headless Linux session opens the program again when the Mac showing

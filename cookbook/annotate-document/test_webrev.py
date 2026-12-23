@@ -1001,6 +1001,52 @@ def gone(pid: int) -> bool:
     return False
 
 
+class TestLocalImages(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.other = self.dir / "other shots"
+        self.other.mkdir()
+        (self.dir / "a.png").write_bytes(b"A")
+        (self.dir / "b(1).png").write_bytes(b"B")
+        (self.other / "c d.jpg").write_bytes(b"C")
+
+    def built(self, name: str, source: str) -> tuple[dict, str]:
+        doc, out = self.dir / name, self.dir / "out.html"
+        doc.write_text(source, encoding="utf-8")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            (webrev.render_html if name.endswith(".html") else webrev.render)(doc, out)
+        return doc_data(out.read_text(encoding="utf-8")), err.getvalue()
+
+    def test_markdown_images_travel_beside_an_unchanged_source(self) -> None:
+        src = (f"![one](a.png) [![two](b(1).png \"t\")](https://x/y)\n\n![three]({self.dir}/other%20shots/c%20d.jpg)\n\n"
+               "![four][ref] ![five](<other shots/c d.jpg>) ![web](https://x/a.png) ![gone](gone.png)\n\n"
+               "[ref]: ./a.png\n[docs]: guide.md\n")
+        data, err = self.built("doc.md", src)
+        self.assertEqual(data["source"], src)
+        self.assertEqual(data["images"], {
+            "a.png": "data:image/png;base64,QQ==", "./a.png": "data:image/png;base64,QQ==",
+            "b(1).png": "data:image/png;base64,Qg==", "other shots/c d.jpg": "data:image/jpeg;base64,Qw==",
+            f"{self.other}/c d.jpg": "data:image/jpeg;base64,Qw=="})
+        self.assertEqual(err, "webrev: image gone.png is not shown: no such file\n")
+
+    def test_html_image_gets_the_first_src_and_no_blocked_srcset(self) -> None:
+        data, err = self.built("doc.html", '<picture><source srcset="a.webp"><img src="a.png?v=2" srcset="a.png 2x"></picture>'
+                                           '<img src="https://x/a.png"><img src="data:image/png;base64,QQ==">')
+        self.assertIn('<source data-webrev-a="1" srcset="" srcset="a.webp">', data["stamped"])
+        self.assertIn('<img data-webrev-a="2" srcset="" src="data:image/png;base64,QQ==" src="a.png?v=2"', data["stamped"])
+        self.assertIn('<img data-webrev-a="3" src="https://x/a.png"><img data-webrev-a="4" src="data:', data["stamped"])
+        self.assertEqual(err, "")
+
+    def test_images_past_the_budget_are_left_out(self) -> None:
+        with mock.patch.object(webrev, "IMAGE_BUDGET", 1):
+            data, err = self.built("doc.md", "![one](a.png) ![two](b(1).png)\n")
+        self.assertEqual(list(data["images"]), ["a.png"])
+        self.assertIn("b(1).png is not shown", err)
+
+
 class TestLiveReview(unittest.TestCase):
     def wait(self, results: list, on_send: str | None) -> tuple[tuple[str, str], list, str]:
         """Run wait_outcome over the result replies in turn; return its answer, every agtermctl call and stderr."""

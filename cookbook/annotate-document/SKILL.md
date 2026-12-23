@@ -142,6 +142,15 @@ it talks to the user elsewhere. A plain `review` never needs them.
   works as before.
 - `--fit` refuses `--on-send` and `--inbox`.
 
+## Images
+
+To have screenshots or mockups reviewed, name them in a markdown document (`![login](shots/login.png)`) or in a
+`--render` page (`<img src="shots/login.png">`), by a path relative to the document or an absolute one; the script
+embeds png, jpg, gif, webp, avif and svg files, 32 MiB together. In markdown write a path with spaces as
+`![login](<my shots/login.png>)`, and never as an `<img>` tag or a `file:` address. Put each image in a paragraph of its
+own, so a note on it carries that line alone. An image that cannot be shown is named on stderr: fix its path and reopen
+the page. A note is about the whole image; the text says which part.
+
 ## Rendered HTML review
 
 `--render` reviews an `.html` or `.htm` file as it looks: a mockup, a generated report. Without it an HTML file
@@ -153,8 +162,8 @@ is shown as source text.
 
 Launch, backup, exit codes, `--pane`, `--size`, `--title` and `--notes` work as in any review; `--fit` is refused.
 The page shows in a sandboxed frame as a static preview: its scripts do not run and no connection is made for it,
-so remote images, fonts, stylesheets and frames are missing, and a page built by script shows only its static
-markup. Inline CSS and `data:` images and fonts render. Text cannot be selected, hover effects do not show,
+so web images, images named by a stylesheet or a `srcset`, fonts, stylesheets and frames are missing, and a page built by script shows only its static
+markup. Inline CSS, local `<img>` files and `data:` images and fonts render. Text cannot be selected, hover effects do not show,
 and every `<details>` is opened. A ⌘-click on a link with an absolute http or https address opens it in the
 browser after agterm asks; any other ⌘-click does nothing. Tags that could load past the preview (`base`, `model`, a meta refresh,
 `link` hints such as `preload`) are removed, also where the page only shows them as text, and an embedded
