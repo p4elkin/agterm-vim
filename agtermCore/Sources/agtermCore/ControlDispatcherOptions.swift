@@ -36,6 +36,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
     public let navigation: Bool
     public let javascript: Bool
     public let acceptFiles: Bool
+    public let fileDrops: Bool
     public let chromeless: Bool
     public let persistent: Bool
     public let browse: Bool
@@ -61,8 +62,8 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
 
     public init(command: String, cwd: String?, wait: Bool, sizePercent: Int?, backgroundColor: String?,
                 follow: Bool = false, pane: OverlayPane? = nil, resolved: Bool = false, page: HtmlSource? = nil,
-                navigation: Bool = false, javascript: Bool = false, acceptFiles: Bool = false, chromeless: Bool = false,
-                persistent: Bool = false, browse: Bool = false, esc: PageEscape? = nil, rebased: Bool = false, rebasedDiff: RebasedDiff? = nil,
+                navigation: Bool = false, javascript: Bool = false, acceptFiles: Bool = false, fileDrops: Bool = false,
+                chromeless: Bool = false, persistent: Bool = false, browse: Bool = false, esc: PageEscape? = nil, rebased: Bool = false, rebasedDiff: RebasedDiff? = nil,
                 rebasedView: RebasedView? = nil, rebasedProject: String? = nil, rebasedOnClose: String? = nil,
                 points: OverlayPointSize = OverlayPointSize(), clicked: Bool = false, imagePixels: ImagePixels? = nil,
                 textLog: TextLog? = nil, forwardedTo: Int? = nil, markdownLinks: MarkdownLinkGrant? = nil) {
@@ -84,6 +85,7 @@ public struct ControlSessionOverlayOpenOptions: Equatable, Sendable {
         self.navigation = navigation
         self.javascript = javascript
         self.acceptFiles = acceptFiles
+        self.fileDrops = fileDrops
         self.chromeless = chromeless
         self.persistent = persistent
         self.browse = browse

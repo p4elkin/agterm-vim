@@ -113,6 +113,7 @@ extension ControlDispatcher {
                                                 navigation: request.args?.navigation ?? false,
                                                 javascript: request.args?.javascript ?? false,
                                                 acceptFiles: request.args?.acceptFiles ?? false,
+                                                fileDrops: request.args?.fileDrops ?? false,
                                                 chromeless: request.args?.chromeless ?? false,
                                                 persistent: request.args?.persistent ?? false,
                                                 browse: request.args?.browse ?? false,
@@ -318,6 +319,11 @@ extension ControlDispatcher {
         return args?.javascript == true ? nil : OverlayHtmlError.acceptFilesRequiresJS
     }
 
+    private static func fileDropsRefusal(_ args: ControlArgs?) -> String? {
+        guard args?.fileDrops == true, args?.url == nil || args?.javascript != true || args?.chromeless != true else { return nil }
+        return OverlayHtmlError.fileDropsRequires
+    }
+
     /// The fork's `--rebased` sits in front, so upstream's sources stay in `sourceContent` untouched.
     static func overlayContent(command: String, args: ControlArgs?) -> OverlayContent {
         args?.rebased == true ? rebasedContent(command: command, args: args) : sourceContent(command: command, args: args)
@@ -325,7 +331,7 @@ extension ControlDispatcher {
 
     private static func sourceContent(command: String, args: ControlArgs?) -> OverlayContent {
         let reject = { (error: String) in OverlayContent.rejected(ControlResponse(ok: false, error: error)) }
-        if let error = textOnlyRefusal(args) ?? acceptFilesRefusal(args) { return reject(error) }
+        if let error = textOnlyRefusal(args) ?? acceptFilesRefusal(args) ?? fileDropsRefusal(args) { return reject(error) }
         if let content = fileContent(command: command, args: args) { return content }
         switch (args?.html, args?.url) {
         case (nil, nil):

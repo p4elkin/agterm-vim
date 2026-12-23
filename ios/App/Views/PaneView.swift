@@ -12,16 +12,18 @@ struct PaneView: View {
     @State private var composeRefusal: String?
     @AppStorage(ComposeSends.key) private var composeSends = true
     @AppStorage(ComposeAtBottom.key) private var composeAtBottom = false
+    @AppStorage(HideSplitSwitch.key) private var hideSwitch = false
     @State private var keyRowHeight: CGFloat = 0
     @State private var composeHeight: CGFloat = 0
     @State private var copiedPane: UUID?
     @State private var stoppedPane: UUID?
     @State private var commands = false
+    @State private var link: URL?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
-            if pane.panes.count > 1 { switcher.disabled(compose != nil) }
+            if pane.panes.count > 1, !hideSwitch { switcher.disabled(compose != nil) }
             if pane.phase == .reconnecting {
                 ReconnectingBanner(text: "Reconnecting… input paused.").accessibilityIdentifier("pane-reconnecting")
             }
@@ -30,10 +32,10 @@ struct PaneView: View {
                     // the terminal keeps its size under a page, so hiding or showing one never resizes the pty
                     VStack(spacing: 0) {
                         ZStack {
-                            TerminalView(screen: pane.screen, keyboard: keyboard && pane.inputOpen && compose == nil && !commands,
-                                         covered: covered || compose != nil || commands, hidesCursor: compose != nil,
+                            TerminalView(screen: pane.screen, keyboard: keyboard && pane.inputOpen && compose == nil && !commands && link == nil,
+                                         covered: covered || compose != nil || commands || link != nil, hidesCursor: compose != nil,
                                          bottomCover: compose != nil && composeAtBottom ? max(0, composeHeight - keyRowHeight) : 0,
-                                         showKeyboard: { if pane.inputOpen { keyboard = true } }, switchPane: switchPane,
+                                         showKeyboard: { if pane.inputOpen { keyboard = true } }, openLink: { link = $0 }, switchPane: switchPane,
                                          zoomable: { pane.resizable }, fixed: pane.fixed.map { KeptGrid(grid: $0, pane: pane.pane.identity) }, grid: { pane.grid(cols: $0, rows: $1) })
                             .opacity(pane.phase == .live && pane.ask == nil ? 1 : 0.35)
                             .allowsHitTesting(compose == nil)
@@ -52,7 +54,7 @@ struct PaneView: View {
                     .allowsHitTesting(pageBar.covering == nil)
                     .accessibilityHidden(pageBar.covering != nil)
                     VStack(spacing: 0) {
-                        PageLayer(pages: pane.pages, interactive: pane.pageInput) { pane.screen.pageTheme(background: $0) }
+                        PageLayer(pages: pane.pages, interactive: pane.pageInput, switchPane: switchPane) { pane.screen.pageTheme(background: $0) }
                         pageBar.navigation
                     }
                 }
@@ -81,13 +83,10 @@ struct PaneView: View {
                         }
                     }
                 }
-                if let card { card.padding() }
-                if let ask = pane.ask {
-                    AskCard(card: ask, side: askSide) { pane.answer(ask, buttonAt: $0) }.padding()
-                }
             }
+            .overlay { cards }
         }
-        .background(Color(uiColor: UIColor(agtermHex: pane.screen.look.background ?? "") ?? .systemBackground))
+        .background(background)
         .onChange(of: SystemAppearance.shared.dark, initial: true) { pane.screen.systemDark = $1 }
         // while the host's look sets the scheme no flip of the iPhone's own reaches SystemAppearanceSync
         .onChange(of: pane.screen.hostDark) { SystemAppearance.shared.refresh() }
@@ -101,7 +100,7 @@ struct PaneView: View {
                 } else {
                     VStack(spacing: 0) {
                         Text(pane.name).font(.headline)
-                        Text(subtitle).font(.caption2).foregroundStyle(.secondary)
+                        subtitle.font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -129,6 +128,7 @@ struct PaneView: View {
             compose = nil
             commands = false
         }
+        .modifier(LinkAlert(link: $link, pages: pane.pages, pane: pane.pane.identity))
         .modifier(DraftAlerts(sessions: sessions, stranded: stranded, stopped: $stoppedPane))
         .onChange(of: commandsUsable) { _, usable in if !usable { commands = false } }
         .modifier(CustomCommands(shown: $commands, sessions: sessions, id: pane.sessionID, window: commandWindow,
@@ -239,10 +239,41 @@ struct PaneView: View {
         sessions.drafts.drop(pane: id)
     }
 
-    private var subtitle: String {
-        guard let status = pane.status, status.status != .idle else { return "\(pane.host.name) · idle" }
-        if status.pane == .scratch { return "\(pane.host.name) · in scratch, open on the host" }
-        return "\(pane.host.name) · \(status.status.rawValue)"
+    private var background: Color { Color(uiColor: UIColor(agtermHex: pane.screen.look.background ?? "") ?? .systemBackground) }
+
+    /// cards is what waits for an answer over the dimmed terminal. No swipe switches a split under one, so a hidden switch
+    /// comes back above it, in an overlay: space in the layout would resize the pane.
+    @ViewBuilder private var cards: some View {
+        if card != nil || pane.ask != nil {
+            VStack(spacing: 0) {
+                if pane.panes.count > 1, hideSwitch { switcher.background(background) }
+                ZStack {
+                    if let card { card.padding() }
+                    if let ask = pane.ask {
+                        AskCard(card: ask, side: shownSide.map { "\($0) pane" }) { pane.answer(ask, buttonAt: $0) }.padding()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    // one string would lose the status to a long host name before the name itself is cut
+    private var subtitle: some View {
+        HStack(spacing: 0) {
+            if hideSwitch, let shownSide {
+                Text("\(shownSide)\(pane.asking == pane.pane.identity ? " ◆" : "") · ").layoutPriority(1)
+            }
+            Text(pane.host.name).truncationMode(.middle)
+            Text(" · \(state)").layoutPriority(1)
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var state: String {
+        guard let status = pane.status, status.status != .idle else { return "idle" }
+        return status.pane == .scratch ? "in scratch, open on the host" : status.status.rawValue
     }
 
     private var switcher: some View {
@@ -285,10 +316,10 @@ struct PaneView: View {
         pane.axis == "horizontal" ? (index == 0 ? "Top" : "Bottom") : (index == 0 ? "Left" : "Right")
     }
 
-    /// askSide names the shown pane on an ask's card in a split session.
-    private var askSide: String? {
+    /// shownSide names the shown pane in a split session.
+    private var shownSide: String? {
         guard pane.panes.count > 1, let index = pane.panes.firstIndex(where: { $0.identity == pane.pane.identity }) else { return nil }
-        return "\(side(index)) pane"
+        return side(index)
     }
 
     private var card: PaneCard? {
@@ -367,6 +398,61 @@ private struct DraftAlerts: ViewModifier {
             } message: { _ in
                 Text("The draft you wrote there is kept for when it runs again.")
             }
+    }
+}
+
+/// LinkAlert shows a link's whole address before it opens, since a program can put any address behind its text. One on the
+/// host's own loopback opens as a page over the pane: the phone's browser would look for it on the phone.
+private struct LinkAlert: ViewModifier {
+    @Binding var link: URL?
+    let pages: PanePages
+    let pane: UUID
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content
+            .background(LinkPrompt(link: $link) { link in
+                if let page = ForwardedPage(link.absoluteString) { pages.open(page, at: link, pane: pane) } else { openURL(link) }
+            })
+            .onChange(of: pane) { link = nil }
+    }
+}
+
+/// LinkPrompt asks about `link` until it is answered or cleared.
+private struct LinkPrompt: UIViewRepresentable {
+    @Binding var link: URL?
+    let open: (URL) -> Void
+
+    final class Coordinator {
+        var asked: URL?
+        var dismiss: (() -> Void)?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.asked != link else { return }
+        coordinator.asked = link
+        coordinator.dismiss?()
+        coordinator.dismiss = nil
+        guard let asked = link else { return }
+        coordinator.dismiss = view.confirm("Open link?", asked) { opens in
+            guard coordinator.asked == asked else { return }
+            link = nil
+            if opens { open(asked) }
+        }
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.asked = nil
+        coordinator.dismiss?()
     }
 }
 
